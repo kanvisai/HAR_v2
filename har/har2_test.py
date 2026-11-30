@@ -106,6 +106,23 @@ def _print_summary(
         print(f"  Ventana pico:      {t0:.2f}s → {t1:.2f}s")
     if result.motivo and (hand_to_body or result.hand_to_body_raw):
         print(f"  Motivo geométrico:     {result.motivo}")
+    from pocket_filter.hand_to_body_detail import SIDES_ES, build_hand_to_body_detail
+
+    htb = build_hand_to_body_detail(result)
+    if htb.get("geom_only_near_body"):
+        print("  Nota: geometría «cerca cuerpo» sin arco extender→recoger (no es HTB claro).")
+    if htb["arms"] or htb["active"]:
+        print(f"  Brazo(s) con arco:     {SIDES_ES.get(htb['sides'], htb['sides'])}")
+        print(f"  Confianza clip HTB:    {_conf_pct(htb['clip_confidence'])}")
+        for arm in htb["arms"]:
+            g = arm["gesture_duration_s"]
+            n = arm["near_body_duration_s"]
+            g_txt = f"{g:.2f}s" if g is not None else "—"
+            n_txt = f"{n:.2f}s" if n is not None else "—"
+            print(
+                f"    · {arm['wrist_es']}: conf {_conf_pct(arm['confidence'])}  "
+                f"extendido→cerca {g_txt}  cerca cuerpo {n_txt}"
+            )
     print()
 
 
@@ -340,6 +357,11 @@ def main() -> None:
                 else:
                     extra = f"  entrada t={p.t_entrada:.2f}  d_min={p.d_min}"
             print(f"  {tag:22} {p.verdict:14} {p.motivo}{extra}")
+    htb = document.get("hand_to_body_detail")
+    if htb:
+        print()
+        print("hand_to_body_detail:")
+        print(json.dumps(htb, ensure_ascii=False, indent=2))
     if args.compare_legacy and result.legacy_hand_to_body is not None:
         print(f"HAR legacy _hand_to_body: {'sí' if result.legacy_hand_to_body else 'no'}")
 

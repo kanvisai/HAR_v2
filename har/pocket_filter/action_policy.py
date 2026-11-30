@@ -176,12 +176,20 @@ def decide_robbery_confirm(
     kin_approach_monotone_frac: float = 0.0,
     carry_visible_frac: float = 0.0,
     eval_s: float | None = None,
+    best_pair: PairEvidence | None = None,
+    pocket_cfg: PocketConfig | None = None,
 ) -> tuple[bool, str | None]:
     """
     Confirmación binaria para candidatos del modelo de robo (sin clasificar pasillo).
     """
     if not pocket_compatible:
         return False, "GATE_NO_POCKET"
+
+    from pocket_filter.hand_to_body_detail import pair_has_extension_arc
+
+    cfg = pocket_cfg or load_pocket_config()
+    if best_pair is not None and not pair_has_extension_arc(best_pair, cfg):
+        return False, "GATE_NO_EXTENSION_ARC"
 
     walking = _is_walking(signals, policy)
 
@@ -216,6 +224,11 @@ def decide_robbery_confirm(
             return False, "GATE_APPROX_NO_DWELL"
         if kin_approach_monotone_frac < policy.confirm_approx_min_monotone_frac:
             return False, "GATE_APPROX_WEAK_APPROACH"
+        if (
+            policy.kin_axis_max_swing_peaks > 0
+            and kin_swing_peaks > policy.kin_axis_max_swing_peaks
+        ):
+            return False, "GATE_SWING_NOT_ARC"
         if conf >= policy.approx_min_confidence:
             return True, None
         return False, "GATE_LOW_CONFIDENCE"
@@ -422,6 +435,8 @@ def apply_action_policy(
             kin_approach_monotone_frac=kin.approach_monotone_frac,
             carry_visible_frac=carry_visible_frac,
             eval_s=eval_s,
+            best_pair=result.best_pair,
+            pocket_cfg=pocket_cfg,
         )
         result.hand_to_body = accept
         result.context_veto = veto

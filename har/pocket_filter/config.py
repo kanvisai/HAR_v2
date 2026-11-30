@@ -32,6 +32,18 @@ class PocketConfig:
     axis_extend_min: float = 0.38
     axis_tuck_max: float = 0.22
     axis_delta_min: float = 0.14
+    """Segundos sostenidos con muñeca lateral al codo antes de marcar extensión."""
+    gesture_extend_dwell_s: float = 0.50
+    """Segundos sostenidos de recogida antes de cerrar el gesto."""
+    gesture_tuck_dwell_s: float = 0.50
+    """Duración mínima extensión→recogida."""
+    gesture_min_total_s: float = 0.55
+    """Muñeca más lateral que codo (ancho hombro); ver ``_wrist_lateral_spread_series``."""
+    wrist_lateral_extend_min: float = 0.18
+    """Por debajo de esto se considera brazo recogido (reposo lateral)."""
+    wrist_lateral_tuck_max: float = 0.05
+    """Ángulo codo abierto como apoyo de extensión (grados)."""
+    extend_elbow_deg_min: float = 118.0
     identity_hip_jump_L: float = 0.75
     identity_jump_window_s: float = 0.15
     scale_jump_ratio: float = 0.40

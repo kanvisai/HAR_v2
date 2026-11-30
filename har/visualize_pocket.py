@@ -96,7 +96,7 @@ def render_video(
                 ln = float(np.linalg.norm(hc - s))
                 b = _pocket_center(hip, u, ln, shoulder_side, cfg)
                 for wx, wy in ((b[0], b[1]),):
-                    cx, cy = int(wx * w), int(wy * h)
+                    cx, cy = int(wx * h), int(wy * h)
                     cv2.circle(frame, (cx, cy), 6, (0, 255, 255), -1)
                     rad_r = int(cfg.r_near * ln * h)
                     rad_R = int(cfg.r_far * ln * h)

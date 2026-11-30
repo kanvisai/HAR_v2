@@ -267,7 +267,9 @@ def compute_clip_kinematics(
         if valid[i] and np.isfinite(d[i]) and d[i] <= cfg.r_near:
             dwell += dt
     out.near_dwell_s = dwell
-    out.swing_peaks = float(_swing_peak_count(d, valid))
+    # Braceo de pasillo: oscilación con la muñeca lejos (≥ r_far), no micro-movimientos en el bolsillo.
+    far_swing = valid & np.isfinite(d) & (d > cfg.r_far)
+    out.swing_peaks = float(_swing_peak_count(d, far_swing))
 
     if np.any(valid & np.isfinite(d)):
         d_valid = d[valid & np.isfinite(d)]

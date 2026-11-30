@@ -1,0 +1,22 @@
+== OPERATING-POINT SWEEP of the entry threshold (theta_exit = 0.6 theta_enter; gait gain makes walking threshold = th*(1+gain))
+config                   walkFP nom walkFP aggr rec lateral  rec up  rec low rec fwd_lat   IoU  spur
+th0.50/g0.9                    0.04        4.75        1.00    1.00     0.78        1.00  0.66  0.00
+th0.60/g0.6                    0.00        2.50        1.00    1.00     0.75        1.00  0.65  0.00
+th0.75/g0.35 (default)         0.00        0.08        1.00    1.00     0.75        1.00  0.62  0.00
+th0.90/g0.2                    0.00        0.00        1.00    1.00     0.10        0.93  0.59  0.00
+th1.10/g0.0                    0.00        0.00        1.00    1.00     0.00        0.67  0.50  0.00
+
+== NOISE / TRACKER-GLITCH STRESS (default config)
+case                                           proposed |    proposed(no plaus.) |                 gemini      (walk FP/min ; reach recall ; spurious/clip)
+clean (sigma 2-5% L)                 0.00 ; 0.94 ; 0.01 |     0.00 ; 0.94 ; 0.01 |    27.88 ; 0.60 ; 0.90
+noisy (sigma 5-8% L)                 0.00 ; 0.94 ; 0.01 |     0.00 ; 0.94 ; 0.01 |    29.44 ; 0.62 ; 1.08
+very noisy (sigma 8-12% L)           0.00 ; 0.88 ; 0.02 |     0.00 ; 0.88 ; 0.02 |    31.25 ; 0.61 ; 1.54
+glitches 0.1/s/kp (+ 2-5% L)         0.00 ; 0.95 ; 0.01 |     0.25 ; 0.96 ; 0.06 |    31.56 ; 0.59 ; 1.37
+glitches 0.25/s/kp (+ 5-8% L)        0.00 ; 0.90 ; 0.03 |     0.31 ; 0.92 ; 0.12 |    33.81 ; 0.61 ; 1.94
+
+== BILATERAL flag (both arms in HOLD >= 0.5 s): cart pushing vs unilateral shelf reach
+  cart-push clips flagged: 1.00   unilateral reach clips flagged: 0.00
+
+== PROPOSED refined (back-dated) vs online IoU, observable reaches
+  online IoU 0.62 -> refined IoU 0.82;  median latency 0.38 s
+elapsed 382.5

@@ -1,5 +1,8 @@
 # Propuesta de soluciones — Hand-to-body / filtro de bolsillo (Kanvis HAR_v2)
 
+> **Documento maestro unificado (NPY, extender/recoger brazo, pruebas, teorías):**  
+> [`HAND_TO_BODY_Y_EXTEND_RETRACT_COMPLETO.md`](./HAND_TO_BODY_Y_EXTEND_RETRACT_COMPLETO.md) — léelo primero si trabajas en detección de alcance en retail o pasas el problema a otros agentes.
+
 **Fecha:** 2026-11-21
 **Fuentes leídas completas:** `HAND_TO_BODY_SOLUCIONES.md` (§0–§14, leído primero) y `HAND_TO_BODY_ENGINEERING_STATUS.md` (§1–§10 y apéndices A–I).
 **Respuestas externas comparadas:** tres respuestas de otras IAs a los mismos documentos, que cito como **Respuesta 1** (propuesta técnica con ternario y evento), **Respuesta 2** (sigue la plantilla §14, recomendaciones R1–R10) y **Respuesta 3** (análisis de un RFC de arquitectura). Las cito por orden de llegada; no sé cuál es de cada IA y no hace falta para el análisis.

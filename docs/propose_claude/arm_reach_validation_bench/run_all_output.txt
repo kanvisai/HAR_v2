@@ -1,0 +1,74 @@
+
+== WALK FP  [nominal_swing_10-30deg]  (HOLD activations / person-minute)
+  proposed           total    0/24 min =   0.00/min | yaw0:   0.00 yaw45:   0.00 yaw90:   0.00
+  gemini             total  667/24 min =  27.79/min | yaw0:   0.00 yaw45:  24.00 yaw90:  59.38
+  gemini+walkmask    total   34/24 min =   1.42/min | yaw0:   0.00 yaw45:   0.00 yaw90:   4.25
+  legacy_v3like      total  997/24 min =  41.54/min | yaw0:   0.00 yaw45:  44.63 yaw90:  80.00
+
+== WALK FP  [aggressive_swing_25-45deg]  (HOLD activations / person-minute)
+  proposed           total    2/24 min =   0.08/min | yaw0:   0.00 yaw45:   0.00 yaw90:   0.25
+  gemini             total 1604/24 min =  66.83/min | yaw0:   0.00 yaw45:  54.63 yaw90: 145.88
+  gemini+walkmask    total  454/24 min =  18.92/min | yaw0:   0.00 yaw45:   0.00 yaw90:  56.75
+  legacy_v3like      total 1035/24 min =  43.13/min | yaw0:   0.00 yaw45:  51.88 yaw90:  77.50
+
+== REACH detection (observable reaches only: image-plane wrist displacement >= 0.8 L)
+detector              n  recall lat_med[s]    IoU  split% spur/clip  retr%
+proposed            240    0.94       0.38   0.62     2.5      0.00     94
+gemini              240    0.61       0.33   0.37     2.9      0.88     55
+gemini+walkmask     240    0.61       0.33   0.39     2.9      0.10     55
+legacy_v3like       240    0.82       0.25   0.31    26.2      3.39      0
+
+-- by yaw (observable only)  recall / IoU / spurious-per-clip
+  proposed           yaw0: 0.84/0.53/0.00  yaw45: 1.00/0.69/0.00  yaw80: 0.97/0.65/0.00
+  gemini             yaw0: 0.46/0.27/0.00  yaw45: 0.72/0.45/0.74  yaw80: 0.64/0.38/1.90
+  gemini+walkmask    yaw0: 0.46/0.27/0.00  yaw45: 0.72/0.48/0.10  yaw80: 0.64/0.42/0.21
+  legacy_v3like      yaw0: 0.68/0.32/0.00  yaw45: 0.82/0.36/2.54  yaw80: 0.95/0.24/7.62
+
+-- by reach kind: recall over ALL reaches whose image-plane displacement is >= 0.8 L  [n]  (and over all reaches, any visibility)
+  proposed           lateral: 0.97[60] (all 0.97[60])  fwd_lateral: 1.00[60] (all 1.00[60])  up: 1.00[60] (all 1.00[60])  low: nan[0] (all 0.50[60])  fwd_depth: 0.78[60] (all 0.78[60])
+  gemini             lateral: 0.65[60] (all 0.65[60])  fwd_lateral: 0.50[60] (all 0.50[60])  up: 0.62[60] (all 0.62[60])  low: nan[0] (all 0.67[60])  fwd_depth: 0.67[60] (all 0.67[60])
+  gemini+walkmask    lateral: 0.65[60] (all 0.65[60])  fwd_lateral: 0.50[60] (all 0.50[60])  up: 0.62[60] (all 0.62[60])  low: nan[0] (all 0.67[60])  fwd_depth: 0.67[60] (all 0.67[60])
+  legacy_v3like      lateral: 0.90[60] (all 0.90[60])  fwd_lateral: 0.85[60] (all 0.85[60])  up: 0.85[60] (all 0.85[60])  low: nan[0] (all 0.83[60])  fwd_depth: 0.67[60] (all 0.67[60])
+
+-- fraction of reaches that are NOT observable in the image plane (obs<0.8), by kind x yaw
+  lateral      yaw0: 0.00  yaw45: 0.00  yaw80: 0.00
+  fwd_lateral  yaw0: 0.00  yaw45: 0.00  yaw80: 0.00
+  up           yaw0: 0.00  yaw45: 0.00  yaw80: 0.00
+  low          yaw0: 1.00  yaw45: 1.00  yaw80: 1.00
+  fwd_depth    yaw0: 0.00  yaw45: 0.00  yaw80: 0.00
+
+-- proposed: latency by fps (observable, detected)
+  fps 12: median 0.42 s  p90 0.63 s  (n=115)
+  fps 24: median 0.38 s  p90 0.50 s  (n=110)
+
+-- proposed: reach right after walking vs from standing (observable)
+  walk_pre=3.0: recall 0.93  IoU 0.62  spurious/clip 0.00
+  walk_pre=0.0: recall 0.95  IoU 0.63  spurious/clip 0.00
+
+== GAP robustness: forced NaN in the middle of a 1.6 s hold (lateral reach, yaw 0, 24 Hz)
+   cell = hold-kept% / split% (HOLD|UNKNOWN fragmented in >1 segment) / IoU(strict HOLD)  [+ mean UNKNOWN frames for the proposed]
+   detector                       elbow1             elbow2             wrist2             wrist4             elbow5
+   proposed                 100/  0/0.76       100/  0/0.76       100/  0/0.75       100/  0/0.74       100/  0/0.75
+   gemini                   100/  0/0.74       100/  0/0.74       100/  0/0.73       100/100/0.51       100/100/0.48
+   gemini+walkmask          100/  0/0.74       100/  0/0.74       100/  0/0.73       100/100/0.51       100/100/0.48
+   legacy_v3like            100/100/0.53       100/100/0.53       100/100/0.52       100/100/0.49       100/100/0.47
+
+== HARD NEGATIVES: fraction of clips with any EXTENDED_HOLD (lower is better)
+   detector              pocket_yaw0   pocket_yaw45   pocket_yaw90     phone_yaw0    phone_yaw45    phone_yaw90 cart_push_yaw45 cart_push_yaw90
+   proposed                     0.00           0.00           0.00           0.00           0.00           0.00           1.00           1.00
+   gemini                       0.00           0.50           1.00           0.00           0.05           0.05           1.00           1.00
+   gemini+walkmask              0.00           0.50           1.00           0.00           0.05           0.05           1.00           1.00
+   legacy_v3like                0.00           0.80           1.00           0.00           0.55           1.00           1.00           1.00
+
+== ABLATIONS of the proposed detector
+   (elbow5 = 5-frame elbow dropout mid-hold; 'unk' = mean frames spent in UNKNOWN)
+   variant                walkFP/min nom walkFP/min aggr reach recall   IoU gap(elbow2) split% gap(wrist4) split% phone FP pocket FP
+   full                             0.00            0.08         0.94  0.62                  0                  0     0.00      0.00   unk(elbow5)= 0.0 IoU(elbow5)=0.75
+   no_gait                          0.00            9.83         0.94  0.63                  0                  0     0.00      0.02   unk(elbow5)= 0.0 IoU(elbow5)=0.75
+   require_elbow                    0.00            0.08         0.94  0.62                  0                  0     0.00      0.00   unk(elbow5)= 2.0 IoU(elbow5)=0.71
+   shoulder_width_scale             0.00            0.50         0.65  0.41                  0                  0     0.00      0.05   unk(elbow5)= 0.0 IoU(elbow5)=0.75
+   gap_reset                        0.00            0.08         0.93  0.56                  7                100     0.00      0.00   unk(elbow5)= 0.0 IoU(elbow5)=0.75
+   no_unfold_gate                   0.00            0.08         1.00  0.69                  0                  0     1.00      0.00   unk(elbow5)= 0.0 IoU(elbow5)=0.75
+   no_dwell(0.1s)                   0.00            5.54         1.00  0.78                  0                  0     0.00      0.12   unk(elbow5)= 0.0 IoU(elbow5)=0.89
+
+elapsed 452.1 s

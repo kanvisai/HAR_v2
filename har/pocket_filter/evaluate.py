@@ -11,6 +11,7 @@ from pocket_filter.masks import frame_exportable_mask, frozen_wrist_mask, wrist_
 from pocket_filter.types import PairEvidence, PocketResult, Verdict
 
 SHOULDER_L, SHOULDER_R = 0, 1
+ELBOW_L, ELBOW_R = 2, 3
 WRIST_L, WRIST_R = 4, 5
 HIP_L, HIP_R = 6, 7
 

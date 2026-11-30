@@ -102,4 +102,7 @@ def pocket_result_to_dict(result: PocketResult) -> dict[str, Any]:
         hand_to_body=bool(result.hand_to_body),
         hand_to_body_confidence=float(result.hand_to_body_confidence),
     )
+    from pocket_filter.hand_to_body_detail import build_hand_to_body_detail
+
+    data["hand_to_body_detail"] = build_hand_to_body_detail(result)
     return data

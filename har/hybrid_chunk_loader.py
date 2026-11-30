@@ -1,0 +1,448 @@
+"""Sesión Kanvis: chunks con frames/ JPEG + poses_full.npy por chunk."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from har_actions.pose import count_valid_joints, frame_aspect
+from hybrid_arm_signals import (
+    FrameHybrid,
+    HybridTrack,
+    torso_box,
+    wrist_inside_torso,
+)
+from pocket_filter.arm_reach_fsm import LS, LH, LW, RH, RS, RW, ReachConfig, process_clip
+from pocket_filter.arm_reach_view import fsm_at_frame
+from pocket_filter.evaluate import _wrist_axis_series
+from pocket_filter.io import load_poses_array
+
+try:
+    from kanvis_sync import _inference_imgsz, _load_playback_poses
+except ImportError:
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "har_frames"))
+    from kanvis_sync import _inference_imgsz, _load_playback_poses
+
+OVERLAY_COORD = {
+    "playback": "video",
+    "merged": "letterbox",
+    "chunk_npy": "letterbox",
+}
+
+
+def _read_chunk_meta(chunk_dir: Path) -> dict:
+    meta = chunk_dir / "meta.json"
+    if not meta.is_file():
+        return {}
+    try:
+        return json.loads(meta.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _chunk_sequence_base(chunk_dir: Path) -> int:
+    tm = _read_chunk_meta(chunk_dir).get("temporal_meta") or {}
+    return int(tm.get("first_sequence_id") or 0)
+
+
+def jpeg_video_frame_index(
+    chunk_meta: dict,
+    entry: dict,
+    *,
+    video_fps: float,
+) -> int:
+    """Índice del frame en clip_buffer al que apunta el JPEG exportado."""
+    si = int(entry.get("source_index", entry.get("order", 0)))
+    dense_min = chunk_meta.get("dense_slice_index_min")
+    if dense_min is not None and chunk_meta.get("frames_uploaded_from_clip_dense"):
+        return int(dense_min) + si
+    clip_t = entry.get("clip_time_seconds")
+    if clip_t is not None:
+        return int(round(float(clip_t) * max(video_fps, 1e-6)))
+    base = int((chunk_meta.get("temporal_meta") or {}).get("first_sequence_id") or 0)
+    if base == 0:
+        return si
+    return base + si
+
+
+def pose_global_sequence_id(chunk_meta: dict, source_index: int) -> int:
+    """Índice en merged / playback al que corresponde poses_full[source_index]."""
+    base = int((chunk_meta.get("temporal_meta") or {}).get("first_sequence_id") or 0)
+    return base + int(source_index)
+
+
+def _overlay_pose(
+    *,
+    local_pose: np.ndarray,
+    playback: np.ndarray | None,
+    pb_valid: np.ndarray | None,
+    merged: np.ndarray | None,
+    jpeg_video_i: int,
+    pose_global_i: int,
+) -> tuple[np.ndarray, str]:
+    pose_video_aligned = jpeg_video_i == pose_global_i
+    if pose_video_aligned:
+        if playback is not None and 0 <= jpeg_video_i < len(playback):
+            p = playback[jpeg_video_i]
+            if count_valid_joints(p) >= 2:
+                return p, "playback"
+        if merged is not None and 0 <= jpeg_video_i < len(merged):
+            p = merged[jpeg_video_i]
+            if count_valid_joints(p) >= 2:
+                return p, "merged"
+    if count_valid_joints(local_pose) >= 2:
+        return local_pose, "chunk_npy"
+    if merged is not None and 0 <= pose_global_i < len(merged):
+        p = merged[pose_global_i]
+        if count_valid_joints(p) >= 2:
+            return p, "merged"
+    return local_pose, "chunk_npy"
+
+
+@dataclass
+class DisplaySlot:
+    chunk_id: str
+    chunk_dir: Path
+    jpg: Path
+    pose_index: int
+    global_index: int
+    pose_global_index: int
+    jpeg_video_index: int
+    jpeg_pose_aligned: bool
+    order_in_chunk: int
+    pose_source: str
+    coord_mode: str
+    overlay_pose: np.ndarray
+    label: str
+
+
+def _chunk_sort_key(name: str) -> int:
+    m = re.search(r"(\d+)$", name)
+    return int(m.group(1)) if m else 0
+
+
+def discover_chunk_dirs(session: Path) -> list[Path]:
+    if not session.is_dir():
+        return []
+    return sorted(
+        [p for p in session.iterdir() if p.is_dir() and p.name.startswith("chunk_")],
+        key=lambda p: _chunk_sort_key(p.name),
+    )
+
+
+class MultipleSessionsError(Exception):
+    """Varias sesiones bajo la carpeta elegida; el usuario debe elegir una."""
+
+    def __init__(self, parent: Path, candidates: list[Path]) -> None:
+        self.parent = parent
+        self.candidates = candidates
+        names = ", ".join(p.name for p in candidates[:6])
+        super().__init__(f"{len(candidates)} sesiones en {parent.name}: {names}")
+
+
+def list_session_candidates(path: Path) -> list[Path]:
+    path = path.expanduser().resolve()
+    if not path.is_dir():
+        return []
+    if discover_chunk_dirs(path):
+        return [path]
+    subs = sorted(
+        [c for c in path.iterdir() if c.is_dir() and discover_chunk_dirs(c)],
+        key=lambda p: p.name,
+    )
+    if subs:
+        return subs
+    nested = path / "chunks"
+    if nested.is_dir() and discover_chunk_dirs(nested):
+        return [nested]
+    return []
+
+
+def resolve_session_root(path: Path) -> Path:
+    """
+    Carpeta de sesión Kanvis: chunk_* al mismo nivel que merged.npy.
+    Si hay varias sesiones hijas, lanza MultipleSessionsError (elegir en UI).
+    """
+    path = path.expanduser().resolve()
+    if not path.is_dir():
+        raise FileNotFoundError(f"No es una carpeta: {path}")
+    if discover_chunk_dirs(path):
+        return path
+    subs = sorted(
+        [c for c in path.iterdir() if c.is_dir() and discover_chunk_dirs(c)],
+        key=lambda p: p.name,
+    )
+    if len(subs) == 1:
+        return subs[0]
+    if len(subs) > 1:
+        raise MultipleSessionsError(path, subs)
+    nested = path / "chunks"
+    if nested.is_dir() and discover_chunk_dirs(nested):
+        return nested
+    raise FileNotFoundError(
+        f"No hay carpetas chunk_* en:\n  {path}\n\n"
+        "Abre la carpeta de la sesión (merged.npy + chunk_001/…),\n"
+        "no el contenedor «files_list» si tiene varias sesiones."
+    )
+
+
+def _load_frames_manifest(chunk_dir: Path) -> list[dict]:
+    meta_path = chunk_dir / "frames_meta.json"
+    if meta_path.is_file():
+        try:
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            frames = data.get("frames") or []
+            if frames:
+                return frames
+            fps = float(data.get("process_fps") or data.get("video_fps") or 12.0)
+        except (json.JSONDecodeError, OSError, TypeError, ValueError):
+            pass
+    frames_dir = chunk_dir / "frames"
+    if not frames_dir.is_dir():
+        return []
+    out = []
+    for jpg in sorted(frames_dir.glob("*.jpg")):
+        order = int(jpg.stem.split("_")[-1]) if "_" in jpg.stem else len(out)
+        out.append({"file": jpg.name, "order": order, "source_index": order})
+    return out
+
+
+@dataclass
+class HybridChunkSession:
+    """Timeline de JPEGs exportados (p. ej. 3/s) con pose poses_full[source_index]."""
+
+    session_dir: Path
+    slots: list[DisplaySlot]
+    frames: list[FrameHybrid]
+    chunk_pose_count: dict[str, int]
+    fps: float
+    aspect: float
+    fsm_by_chunk: dict[str, dict]
+    poses_by_chunk: dict[str, np.ndarray]
+    n_frames: int
+    inference_imgsz: int
+
+    @classmethod
+    def build(
+        cls,
+        session_dir: Path,
+        *,
+        axis_tuck: float = 0.26,
+        motion_min: float = 0.012,
+        progress: callable | None = None,
+    ) -> "HybridChunkSession":
+        chunks = discover_chunk_dirs(session_dir)
+        if not chunks:
+            raise FileNotFoundError(f"No hay chunk_* en {session_dir}")
+
+        video = session_dir / "clip_buffer.mp4"
+        aspect = frame_aspect(video) if video.is_file() else 16.0 / 9.0
+        fps_default = 12.0
+        imgsz = _inference_imgsz(session_dir)
+        playback, pb_valid = _load_playback_poses(session_dir)
+        merged: np.ndarray | None = None
+        merged_path = session_dir / "merged.npy"
+        if merged_path.is_file():
+            merged, _ = load_poses_array(merged_path)
+        axis_m_l = axis_m_r = axis_pb_l = axis_pb_r = None
+        if merged is not None and len(merged) > 0:
+            axis_m_l = _wrist_axis_series(merged, LW, LS, LH, aspect)
+            axis_m_r = _wrist_axis_series(merged, RW, RS, RH, aspect)
+        if playback is not None and len(playback) > 0:
+            axis_pb_l = _wrist_axis_series(playback, LW, LS, LH, aspect)
+            axis_pb_r = _wrist_axis_series(playback, RW, RS, RH, aspect)
+
+        slots: list[DisplaySlot] = []
+        frames: list[FrameHybrid] = []
+        fsm_by_chunk: dict[str, dict] = {}
+        poses_by_chunk: dict[str, np.ndarray] = {}
+        chunk_pose_count: dict[str, int] = {}
+        frame_wh: tuple[int, int] = (1280, 720)
+
+        total_slots = 0
+        for chunk_dir in chunks:
+            manifest = _load_frames_manifest(chunk_dir)
+            if not manifest:
+                continue
+            poses_path = chunk_dir / "poses_full.npy"
+            if not poses_path.is_file():
+                continue
+            poses, _ = load_poses_array(poses_path)
+            poses_by_chunk[chunk_dir.name] = poses
+            chunk_pose_count[chunk_dir.name] = len(poses)
+
+            chunk_meta = chunk_dir / "frames_meta.json"
+            fps = fps_default
+            if chunk_meta.is_file():
+                try:
+                    fps = float(json.loads(chunk_meta.read_text())["process_fps"])
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                    pass
+
+            cfg = ReachConfig(fps=fps, aspect=aspect)
+            fsm = process_clip(poses, cfg)
+            fsm_by_chunk[chunk_dir.name] = fsm
+            axis_l = _wrist_axis_series(poses, LW, LS, LH, aspect)
+            axis_r = _wrist_axis_series(poses, RW, RS, RH, aspect)
+
+            prev_gray: np.ndarray | None = None
+            chunk_meta = _read_chunk_meta(chunk_dir)
+
+            for entry in sorted(manifest, key=lambda e: int(e.get("order", 0))):
+                fname = entry.get("file")
+                if not fname:
+                    continue
+                jpg = chunk_dir / "frames" / fname
+                if not jpg.is_file():
+                    continue
+                si = int(entry.get("source_index", entry.get("order", 0)))
+                si = int(np.clip(si, 0, len(poses) - 1))
+                jpeg_vi = jpeg_video_frame_index(chunk_meta, entry, video_fps=fps)
+                pose_gi = pose_global_sequence_id(chunk_meta, si)
+                aligned = jpeg_vi == pose_gi
+                overlay, pose_source = _overlay_pose(
+                    local_pose=poses[si],
+                    playback=playback,
+                    pb_valid=pb_valid,
+                    merged=merged,
+                    jpeg_video_i=jpeg_vi,
+                    pose_global_i=pose_gi,
+                )
+                coord_mode = OVERLAY_COORD.get(pose_source, "video")
+                bgr = cv2.imread(str(jpg))
+                if bgr is None:
+                    continue
+                h, w = bgr.shape[:2]
+                frame_wh = (w, h)
+                motion = 0.0
+                box = torso_box(
+                    overlay,
+                    w,
+                    h,
+                    coord_mode=coord_mode,
+                    imgsz=imgsz,
+                )
+                if box is not None:
+                    x0, y0, x1, y1 = box
+                    gray = cv2.cvtColor(bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+                    if prev_gray is not None and prev_gray.shape == gray.shape:
+                        motion = float(np.mean(cv2.absdiff(gray, prev_gray))) / 255.0
+                    prev_gray = gray.copy()
+
+                slot = DisplaySlot(
+                    chunk_id=chunk_dir.name,
+                    chunk_dir=chunk_dir,
+                    jpg=jpg,
+                    pose_index=si,
+                    global_index=jpeg_vi,
+                    pose_global_index=pose_gi,
+                    jpeg_video_index=jpeg_vi,
+                    jpeg_pose_aligned=aligned,
+                    order_in_chunk=int(entry.get("order", 0)),
+                    pose_source=pose_source,
+                    coord_mode=coord_mode,
+                    overlay_pose=overlay.copy(),
+                    label=(
+                        f"{chunk_dir.name} {fname}  jpg→f{jpeg_vi}  "
+                        f"poses_full[{si}]→seq{pose_gi}  "
+                        f"{'OK' if aligned else 'DESFASE jpg/pose'}  "
+                        f"[{pose_source}]"
+                    ),
+                )
+
+                ph = fsm_at_frame(fsm, si, veto_spans=None)
+                per = ph.get("per_arm") or {}
+                ext, bod, axd, phd, Ed, ins = {}, {}, {}, {}, {}, {}
+                for arm in ("left", "right"):
+                    if pose_source == "playback" and axis_pb_l is not None:
+                        gi_ax = jpeg_vi if aligned else pose_gi
+                        ax = float(
+                            axis_pb_l[gi_ax] if arm == "left" else axis_pb_r[gi_ax]
+                        )
+                    elif pose_source == "merged" and axis_m_l is not None:
+                        gi_ax = jpeg_vi if aligned else pose_gi
+                        ax = float(
+                            axis_m_l[gi_ax] if arm == "left" else axis_m_r[gi_ax]
+                        )
+                    else:
+                        ax = float(axis_l[si] if arm == "left" else axis_r[si])
+                    pa = per.get(arm) or {}
+                    phase = str(pa.get("phase") or "none")
+                    st_name = str(pa.get("state_name") or "?")
+                    E = pa.get("E")
+                    Ef = float(E) if E is not None else None
+                    inside = wrist_inside_torso(
+                        overlay,
+                        arm,
+                        w,
+                        h,
+                        coord_mode=coord_mode,
+                        imgsz=imgsz,
+                    )
+                    geom_near = np.isfinite(ax) and ax <= axis_tuck
+                    img_near = inside and (geom_near or motion >= motion_min)
+                    fsm_ext = phase == "extended" or st_name == "EXTENDED_HOLD"
+                    hybrid_ext = fsm_ext or (Ef is not None and Ef >= cfg.th_enter * 0.9)
+                    hybrid_body = img_near or (geom_near and inside)
+                    ext[arm] = bool(hybrid_ext)
+                    bod[arm] = bool(hybrid_body)
+                    axd[arm] = ax
+                    phd[arm] = phase
+                    Ed[arm] = Ef
+                    ins[arm] = inside
+                frames.append(
+                    FrameHybrid(
+                        extend=ext,
+                        body=bod,
+                        axis=axd,
+                        phase=phd,
+                        E=Ed,
+                        wrist_in_torso=ins,
+                        torso_motion=motion,
+                    )
+                )
+                slots.append(slot)
+                total_slots += 1
+                if progress and total_slots % 10 == 0:
+                    progress(total_slots, total_slots + 1)
+
+        if not slots:
+            raise FileNotFoundError(
+                f"Ningún JPEG en chunk_*/frames/ con poses_full.npy bajo {session_dir}"
+            )
+        if progress:
+            progress(len(slots), len(slots))
+
+        return cls(
+            session_dir=session_dir,
+            slots=slots,
+            frames=frames,
+            chunk_pose_count=chunk_pose_count,
+            fps=fps_default,
+            aspect=aspect,
+            fsm_by_chunk=fsm_by_chunk,
+            poses_by_chunk=poses_by_chunk,
+            n_frames=len(slots),
+            inference_imgsz=imgsz,
+        )
+
+    def pose_at(self, display_i: int) -> np.ndarray | None:
+        if display_i < 0 or display_i >= len(self.slots):
+            return None
+        return self.slots[display_i].overlay_pose
+
+    def coord_mode_at(self, display_i: int) -> str:
+        if display_i < 0 or display_i >= len(self.slots):
+            return "video"
+        return self.slots[display_i].coord_mode
+
+    def read_bgr(self, display_i: int) -> np.ndarray | None:
+        if display_i < 0 or display_i >= len(self.slots):
+            return None
+        return cv2.imread(str(self.slots[display_i].jpg))

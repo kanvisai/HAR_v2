@@ -1,0 +1,1 @@
+"""Capa har_frames: contacto mano/bolsillo en imagen."""
