@@ -12,12 +12,16 @@ import numpy as np
 from har_actions.pose import count_valid_joints, frame_aspect
 from hybrid_arm_signals import (
     FrameHybrid,
-    HybridTrack,
+    HandNearConfig,
+    finalize_body_confirmation,
+    gait_peak_recent,
+    hand_near_body,
     torso_box,
+    wrist_body_zone,
     wrist_inside_torso,
+    wrist_visible,
 )
 from pocket_filter.arm_reach_fsm import LS, LH, LW, RH, RS, RW, ReachConfig, process_clip
-from pocket_filter.arm_reach_view import fsm_at_frame
 from pocket_filter.evaluate import _wrist_axis_series
 from pocket_filter.io import load_poses_array
 
@@ -34,6 +38,25 @@ OVERLAY_COORD = {
     "merged": "letterbox",
     "chunk_npy": "letterbox",
 }
+
+
+def _chunk_dense_jpeg(chunk_meta: dict, frames_meta: dict | None) -> bool:
+    """JPEG = frame del clip_buffer (coords vídeo), no crop letterbox YOLO."""
+    if chunk_meta.get("frames_uploaded_from_clip_dense"):
+        return True
+    if isinstance(frames_meta, dict) and (
+        frames_meta.get("frames_source") == "clip_buffer_dense_export"
+    ):
+        return True
+    return False
+
+
+def overlay_coord_mode(pose_source: str, *, dense_jpeg: bool) -> str:
+    if pose_source == "playback":
+        return "video"
+    if pose_source == "merged" and dense_jpeg:
+        return "video"
+    return OVERLAY_COORD.get(pose_source, "letterbox")
 
 
 def _read_chunk_meta(chunk_dir: Path) -> dict:
@@ -85,18 +108,24 @@ def _overlay_pose(
     merged: np.ndarray | None,
     jpeg_video_i: int,
     pose_global_i: int,
+    dense_jpeg: bool = False,
 ) -> tuple[np.ndarray, str]:
+    # JPEG denso ↔ frame del vídeo: playback es la pose del track (1 persona).
+    if playback is not None and 0 <= jpeg_video_i < len(playback):
+        p = playback[jpeg_video_i]
+        if count_valid_joints(p) >= 2:
+            return p, "playback"
+    # JPEG dense: merged[jpeg_video_i] está en espacio vídeo (no letterbox poses_full).
+    if dense_jpeg and merged is not None and 0 <= jpeg_video_i < len(merged):
+        p = merged[jpeg_video_i]
+        if count_valid_joints(p) >= 2:
+            return p, "merged"
     pose_video_aligned = jpeg_video_i == pose_global_i
-    if pose_video_aligned:
-        if playback is not None and 0 <= jpeg_video_i < len(playback):
-            p = playback[jpeg_video_i]
-            if count_valid_joints(p) >= 2:
-                return p, "playback"
-        if merged is not None and 0 <= jpeg_video_i < len(merged):
-            p = merged[jpeg_video_i]
-            if count_valid_joints(p) >= 2:
-                return p, "merged"
-    if count_valid_joints(local_pose) >= 2:
+    if pose_video_aligned and merged is not None and 0 <= jpeg_video_i < len(merged):
+        p = merged[jpeg_video_i]
+        if count_valid_joints(p) >= 2:
+            return p, "merged"
+    if count_valid_joints(local_pose) >= 2 and not dense_jpeg:
         return local_pose, "chunk_npy"
     if merged is not None and 0 <= pose_global_i < len(merged):
         p = merged[pose_global_i]
@@ -115,6 +144,8 @@ class DisplaySlot:
     pose_global_index: int
     jpeg_video_index: int
     jpeg_pose_aligned: bool
+    dense_jpeg: bool
+    sparse_seq_match: bool
     order_in_chunk: int
     pose_source: str
     coord_mode: str
@@ -197,10 +228,13 @@ def _load_frames_manifest(chunk_dir: Path) -> list[dict]:
     if meta_path.is_file():
         try:
             data = json.loads(meta_path.read_text(encoding="utf-8"))
-            frames = data.get("frames") or []
-            if frames:
-                return frames
-            fps = float(data.get("process_fps") or data.get("video_fps") or 12.0)
+            if isinstance(data, list):
+                if data and isinstance(data[0], dict):
+                    return data
+            elif isinstance(data, dict):
+                frames = data.get("frames") or []
+                if frames:
+                    return frames
         except (json.JSONDecodeError, OSError, TypeError, ValueError):
             pass
     frames_dir = chunk_dir / "frames"
@@ -227,16 +261,17 @@ class HybridChunkSession:
     poses_by_chunk: dict[str, np.ndarray]
     n_frames: int
     inference_imgsz: int
+    timeline_fps: float
 
     @classmethod
     def build(
         cls,
         session_dir: Path,
         *,
-        axis_tuck: float = 0.26,
-        motion_min: float = 0.012,
+        near_cfg: HandNearConfig | None = None,
         progress: callable | None = None,
     ) -> "HybridChunkSession":
+        cfg_htb = near_cfg or HandNearConfig()
         chunks = discover_chunk_dirs(session_dir)
         if not chunks:
             raise FileNotFoundError(f"No hay chunk_* en {session_dir}")
@@ -264,6 +299,7 @@ class HybridChunkSession:
         poses_by_chunk: dict[str, np.ndarray] = {}
         chunk_pose_count: dict[str, int] = {}
         frame_wh: tuple[int, int] = (1280, 720)
+        timeline_fps = fps_default
 
         total_slots = 0
         for chunk_dir in chunks:
@@ -281,7 +317,9 @@ class HybridChunkSession:
             fps = fps_default
             if chunk_meta.is_file():
                 try:
-                    fps = float(json.loads(chunk_meta.read_text())["process_fps"])
+                    fm_data = json.loads(chunk_meta.read_text())
+                    fps = float(fm_data.get("process_fps") or fps)
+                    timeline_fps = float(fm_data.get("export_fps") or timeline_fps)
                 except (json.JSONDecodeError, KeyError, TypeError, ValueError):
                     pass
 
@@ -292,7 +330,15 @@ class HybridChunkSession:
             axis_r = _wrist_axis_series(poses, RW, RS, RH, aspect)
 
             prev_gray: np.ndarray | None = None
-            chunk_meta = _read_chunk_meta(chunk_dir)
+            chunk_kmeta = _read_chunk_meta(chunk_dir)
+            fm_root: dict | None = None
+            if chunk_meta.is_file():
+                try:
+                    raw_fm = json.loads(chunk_meta.read_text())
+                    fm_root = raw_fm if isinstance(raw_fm, dict) else None
+                except (json.JSONDecodeError, OSError):
+                    fm_root = None
+            dense_jpeg = _chunk_dense_jpeg(chunk_kmeta, fm_root)
 
             for entry in sorted(manifest, key=lambda e: int(e.get("order", 0))):
                 fname = entry.get("file")
@@ -303,9 +349,9 @@ class HybridChunkSession:
                     continue
                 si = int(entry.get("source_index", entry.get("order", 0)))
                 si = int(np.clip(si, 0, len(poses) - 1))
-                jpeg_vi = jpeg_video_frame_index(chunk_meta, entry, video_fps=fps)
-                pose_gi = pose_global_sequence_id(chunk_meta, si)
-                aligned = jpeg_vi == pose_gi
+                jpeg_vi = jpeg_video_frame_index(chunk_kmeta, entry, video_fps=fps)
+                pose_gi = pose_global_sequence_id(chunk_kmeta, si)
+                sparse_seq_match = jpeg_vi == pose_gi
                 overlay, pose_source = _overlay_pose(
                     local_pose=poses[si],
                     playback=playback,
@@ -313,8 +359,13 @@ class HybridChunkSession:
                     merged=merged,
                     jpeg_video_i=jpeg_vi,
                     pose_global_i=pose_gi,
+                    dense_jpeg=dense_jpeg,
                 )
-                coord_mode = OVERLAY_COORD.get(pose_source, "video")
+                coord_mode = overlay_coord_mode(pose_source, dense_jpeg=dense_jpeg)
+                if dense_jpeg:
+                    aligned = pose_source in ("playback", "merged") and coord_mode == "video"
+                else:
+                    aligned = sparse_seq_match and pose_source != "chunk_npy"
                 bgr = cv2.imread(str(jpg))
                 if bgr is None:
                     continue
@@ -344,6 +395,8 @@ class HybridChunkSession:
                     pose_global_index=pose_gi,
                     jpeg_video_index=jpeg_vi,
                     jpeg_pose_aligned=aligned,
+                    dense_jpeg=dense_jpeg,
+                    sparse_seq_match=sparse_seq_match,
                     order_in_chunk=int(entry.get("order", 0)),
                     pose_source=pose_source,
                     coord_mode=coord_mode,
@@ -351,51 +404,94 @@ class HybridChunkSession:
                     label=(
                         f"{chunk_dir.name} {fname}  jpg→f{jpeg_vi}  "
                         f"poses_full[{si}]→seq{pose_gi}  "
-                        f"{'OK' if aligned else 'DESFASE jpg/pose'}  "
-                        f"[{pose_source}]"
+                        f"{'OK' if aligned else 'ROI dudoso'}  "
+                        f"sparse={'=' if sparse_seq_match else f'f{jpeg_vi}!=seq{pose_gi}'}  "
+                        f"[{pose_source}/{coord_mode}]"
                     ),
                 )
 
-                ph = fsm_at_frame(fsm, si, veto_spans=None)
-                per = ph.get("per_arm") or {}
-                ext, bod, axd, phd, Ed, ins = {}, {}, {}, {}, {}, {}
+                gait_arr = np.asarray(fsm["gait"], dtype=np.float64)
+                gait_f = float(gait_arr[si]) if si < len(gait_arr) else 0.0
+                gait_pk = gait_peak_recent(
+                    gait_arr,
+                    si,
+                    fps=fps,
+                    lookback_s=cfg_htb.gait_peak_lookback_s,
+                )
+                ext, bod, axd, phd, Ed, ins, vis, reasons, zones, conf = (
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {"left": "—", "right": "—"},
+                    {"left": False, "right": False},
+                )
                 for arm in ("left", "right"):
                     if pose_source == "playback" and axis_pb_l is not None:
-                        gi_ax = jpeg_vi if aligned else pose_gi
                         ax = float(
-                            axis_pb_l[gi_ax] if arm == "left" else axis_pb_r[gi_ax]
+                            axis_pb_l[jpeg_vi]
+                            if arm == "left"
+                            else axis_pb_r[jpeg_vi]
                         )
                     elif pose_source == "merged" and axis_m_l is not None:
-                        gi_ax = jpeg_vi if aligned else pose_gi
+                        gi_ax = jpeg_vi if dense_jpeg or sparse_seq_match else pose_gi
                         ax = float(
                             axis_m_l[gi_ax] if arm == "left" else axis_m_r[gi_ax]
                         )
                     else:
                         ax = float(axis_l[si] if arm == "left" else axis_r[si])
-                    pa = per.get(arm) or {}
-                    phase = str(pa.get("phase") or "none")
-                    st_name = str(pa.get("state_name") or "?")
-                    E = pa.get("E")
-                    Ef = float(E) if E is not None else None
-                    inside = wrist_inside_torso(
-                        overlay,
-                        arm,
-                        w,
-                        h,
-                        coord_mode=coord_mode,
-                        imgsz=imgsz,
+                    manifest_vis = entry.get(
+                        "left_wrist_visible" if arm == "left" else "right_wrist_visible"
                     )
-                    geom_near = np.isfinite(ax) and ax <= axis_tuck
-                    img_near = inside and (geom_near or motion >= motion_min)
-                    fsm_ext = phase == "extended" or st_name == "EXTENDED_HOLD"
-                    hybrid_ext = fsm_ext or (Ef is not None and Ef >= cfg.th_enter * 0.9)
-                    hybrid_body = img_near or (geom_near and inside)
-                    ext[arm] = bool(hybrid_ext)
-                    bod[arm] = bool(hybrid_body)
+                    m_ok = None if manifest_vis is None else bool(manifest_vis)
+                    vis[arm] = wrist_visible(overlay, arm, manifest_ok=m_ok)
+                    inside = (
+                        wrist_inside_torso(
+                            overlay,
+                            arm,
+                            w,
+                            h,
+                            coord_mode=coord_mode,
+                            imgsz=imgsz,
+                        )
+                        if vis[arm]
+                        else False
+                    )
+                    near, why = hand_near_body(
+                        pose=overlay,
+                        arm=arm,
+                        axis=ax,
+                        gait=gait_f,
+                        gait_peak=gait_pk,
+                        inside_torso=inside,
+                        torso_motion=motion,
+                        cfg=cfg_htb,
+                    )
+                    if not vis[arm]:
+                        near, why = False, "sin_mano"
+                    ext[arm] = False
+                    bod[arm] = near
+                    zones[arm] = (
+                        wrist_body_zone(
+                            overlay,
+                            arm,
+                            w,
+                            h,
+                            coord_mode=coord_mode,
+                            imgsz=imgsz,
+                        )
+                        if near and vis[arm]
+                        else "—"
+                    )
                     axd[arm] = ax
-                    phd[arm] = phase
-                    Ed[arm] = Ef
+                    phd[arm] = "—"
+                    Ed[arm] = None
                     ins[arm] = inside
+                    reasons[arm] = why
                 frames.append(
                     FrameHybrid(
                         extend=ext,
@@ -404,6 +500,12 @@ class HybridChunkSession:
                         phase=phd,
                         E=Ed,
                         wrist_in_torso=ins,
+                        wrist_visible=vis,
+                        body_reason=reasons,
+                        body_zone=zones,
+                        body_confirmed=conf,
+                        gait=gait_f,
+                        gait_peak=gait_pk,
                         torso_motion=motion,
                     )
                 )
@@ -416,6 +518,7 @@ class HybridChunkSession:
             raise FileNotFoundError(
                 f"Ningún JPEG en chunk_*/frames/ con poses_full.npy bajo {session_dir}"
             )
+        finalize_body_confirmation(frames, timeline_fps)
         if progress:
             progress(len(slots), len(slots))
 
@@ -430,6 +533,7 @@ class HybridChunkSession:
             poses_by_chunk=poses_by_chunk,
             n_frames=len(slots),
             inference_imgsz=imgsz,
+            timeline_fps=float(timeline_fps),
         )
 
     def pose_at(self, display_i: int) -> np.ndarray | None:

@@ -24,7 +24,17 @@ for p in (ROOT, FRAMES):
         sys.path.insert(0, str(p))
 
 from har_actions.pose import format_time
-from hybrid_arm_signals import ARM_ES, HybridTrack, runs_for_arm, torso_box
+from hybrid_arm_signals import (
+    ARM_ES,
+    BODY_CONFIRM_DWELL_S,
+    HybridTrack,
+    confirmed_body_spans,
+    torso_box,
+    wrist_pixel,
+    zone_label_es,
+)
+from har_v3_export import format_har_v3_reports
+from hybrid_sync_log import print_frame_sync_line, print_htb_sync_report
 from hybrid_chunk_loader import (
     HybridChunkSession,
     MultipleSessionsError,
@@ -33,13 +43,13 @@ from hybrid_chunk_loader import (
 )
 from overlay import draw_skeleton
 
-DEFAULT_BROWSE = Path("/home/debian/Documentos/Kanvis/falsos positivos 28noviembre")
+DEFAULT_BROWSE = Path("/home/debian/Documentos/Kanvis/RobosPablo10NoviembreTanda1")
 
 
 class HybridArmViewer:
     def __init__(self, master: tk.Tk, path: Path | None) -> None:
         self.master = master
-        master.title("HTB híbrido — extender + mano al cuerpo")
+        master.title(f"Mano al cuerpo ≥{BODY_CONFIRM_DWELL_S:g} s")
         master.geometry("1280x820")
         master.minsize(900, 600)
 
@@ -57,7 +67,7 @@ class HybridArmViewer:
         self.status_var = tk.StringVar(value="Abre mp4 o carpeta sesión Kanvis (chunks).")
 
         self.show_skeleton = tk.BooleanVar(value=True)
-        self.show_torso_roi = tk.BooleanVar(value=True)
+        self.show_torso_roi = tk.BooleanVar(value=False)
 
         self._build_menu()
         self._build_layout()
@@ -66,6 +76,10 @@ class HybridArmViewer:
         master.bind("<Right>", lambda _e: self.step(1))
         master.bind("<Control-o>", lambda _e: self.open_video())
         master.bind("<Control-Shift-O>", lambda _e: self.open_session_folder())
+        master.bind("q", lambda _e: self._on_close())
+        master.bind("Q", lambda _e: self._on_close())
+        master.bind("i", lambda _e: self._log_frame_sync())
+        master.bind("I", lambda _e: self._log_frame_sync())
         master.protocol("WM_DELETE_WINDOW", self._on_close)
 
         if path is not None:
@@ -103,8 +117,16 @@ class HybridArmViewer:
         f.add_command(label="Salir", command=self._on_close)
         v = tk.Menu(mb, tearoff=0)
         mb.add_cascade(label="Ver", menu=v)
-        v.add_checkbutton(label="Esqueleto", variable=self.show_skeleton, command=self.draw)
-        v.add_checkbutton(label="ROI torso", variable=self.show_torso_roi, command=self.draw)
+        v.add_checkbutton(
+            label="Esqueleto (depuración)",
+            variable=self.show_skeleton,
+            command=self.draw,
+        )
+        v.add_checkbutton(
+            label="ROI torso (depuración)",
+            variable=self.show_torso_roi,
+            command=self.draw,
+        )
 
     def _build_layout(self) -> None:
         top = ttk.Frame(self.master, padding=6)
@@ -123,9 +145,30 @@ class HybridArmViewer:
         self.canvas = ttk.Label(body)
         self.canvas.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
 
-        self.panel = tk.Text(body, width=36, wrap=tk.WORD, bg="#12141a", fg="#e8eaed", font=("DejaVu Sans", 11))
-        self.panel.grid(row=0, column=1, sticky="nsew")
+        side = ttk.Frame(body)
+        side.grid(row=0, column=1, sticky="nsew")
+        side.rowconfigure(0, weight=2)
+        side.rowconfigure(2, weight=1)
+        side.columnconfigure(0, weight=1)
+
+        self.panel = tk.Text(
+            side, width=36, wrap=tk.WORD, bg="#12141a", fg="#e8eaed", font=("DejaVu Sans", 11)
+        )
+        self.panel.grid(row=0, column=0, sticky="nsew", pady=(0, 4))
+
+        ttk.Label(side, text="JSON HAR v3 (salida C3):").grid(row=1, column=0, sticky="w")
+        self.json_panel = tk.Text(
+            side,
+            width=36,
+            height=12,
+            wrap=tk.NONE,
+            bg="#0e1014",
+            fg="#9cdcfe",
+            font=("DejaVu Sans Mono", 9),
+        )
+        self.json_panel.grid(row=2, column=0, sticky="nsew")
         self.panel.configure(state=tk.DISABLED)
+        self.json_panel.configure(state=tk.DISABLED)
 
         bot = ttk.Frame(self.master, padding=6)
         bot.pack(fill=tk.X)
@@ -243,6 +286,7 @@ class HybridArmViewer:
         self.slider.set(self._index)
         self.status_var.set(f"VÍDEO · {video.name} · {self._track.track} · {self._track.n_frames} f")
         self._write_spans_summary()
+        self._write_har_v3_json()
         self.draw()
 
     def load_session_folder(self, picked: Path) -> None:
@@ -275,7 +319,7 @@ class HybridArmViewer:
             self.status_var.set("Error al cargar carpeta.")
             return
         self._mode = "chunks"
-        self._play_fps = 3.0
+        self._play_fps = float(self._session.timeline_fps)
         last = max(0, self._session.n_frames - 1)
         self._index = 0
         self.slider.configure(to=last)
@@ -285,7 +329,28 @@ class HybridArmViewer:
             f"CHUNKS · {session.name} · {n_chunks} chunks · {self._session.n_frames} JPEGs · {session}"
         )
         self._write_spans_summary()
+        self._write_har_v3_json()
+        print_htb_sync_report(session, self._session)
         self.draw()
+
+    def _log_frame_sync(self) -> None:
+        if self._mode != "chunks" or not self._session:
+            print("[HTB sync] Solo en modo chunks", flush=True)
+            return
+        fh = self._hybrid_list()[self._index]
+        print_frame_sync_line(self._session, self._index, fh=fh)
+
+    def _write_har_v3_json(self) -> None:
+        if self._mode == "chunks" and self._session:
+            text = format_har_v3_reports(session=self._session)
+        elif self._mode == "video" and self._track:
+            text = format_har_v3_reports(track=self._track)
+        else:
+            text = '{\n  "har_v3": "none"\n}'
+        self.json_panel.configure(state=tk.NORMAL)
+        self.json_panel.delete("1.0", tk.END)
+        self.json_panel.insert(tk.END, text)
+        self.json_panel.configure(state=tk.DISABLED)
 
     def _hybrid_list(self):
         if self._mode == "video" and self._track:
@@ -294,29 +359,49 @@ class HybridArmViewer:
             return self._session.frames
         return []
 
+    def _dwell_fps(self) -> float:
+        if self._mode == "chunks" and self._session:
+            return float(self._session.timeline_fps)
+        if self._mode == "video" and self._track:
+            return float(self._track.fps)
+        return float(self._play_fps)
+
     def _write_spans_summary(self) -> None:
         frames = self._hybrid_list()
         if not frames:
             return
-        min_len = 2 if self._mode == "chunks" else max(2, int(round(0.25 * self._play_fps)))
-        dt = 1.0 / max(self._play_fps, 1e-6)
+        fps = self._dwell_fps()
+        spans = sorted(
+            confirmed_body_spans(frames, fps, dwell_s=BODY_CONFIRM_DWELL_S),
+            key=lambda row: row[1],
+        )
         lines = [
-            "══ Tramos detectados (híbrido) ══",
-            f"Modo: {self._mode.upper()}\n",
+            "══ Resumen: mano en el cuerpo ══",
+            f"(tramos ≥ {BODY_CONFIRM_DWELL_S:g} s)\n",
         ]
-        if self._mode == "chunks":
-            lines.append("(Timeline = JPEGs exportados ~3/s; FSM en poses_full del chunk)\n")
-        for arm in ("left", "right"):
-            es = ARM_ES[arm]
-            er = runs_for_arm(frames, arm, "extend", min_len)
-            br = runs_for_arm(frames, arm, "body", min_len)
-            lines.append(f"\n{es.upper()}:")
-            for a, b in er:
-                lines.append(f"  EXTENDER  idx{a}–{b}  (~{(b - a + 1) * dt:.2f}s)")
-            for a, b in br:
-                lines.append(f"  CUERPO    idx{a}–{b}  (~{(b - a + 1) * dt:.2f}s)")
-            if not er and not br:
-                lines.append("  (sin tramos en esta timeline)")
+        if not spans:
+            lines.append("\nNo se detectó ningún tramo.\n")
+        else:
+            lines.append(f"Total: {len(spans)} tramo(s)\n")
+        for n, (arm, a, b, zone, dur) in enumerate(spans, start=1):
+            z = zone_label_es(zone)
+            t0 = a / max(fps, 1e-6)
+            t1 = (b + 1) / max(fps, 1e-6)
+            mano = f"Mano {ARM_ES[arm]}"
+            lines.append(f"\n{n}. {mano}")
+            if z != "—":
+                lines.append(f"\n   Zona aprox.: {z}")
+            lines.append(
+                f"\n   Duración: {dur:.2f} s"
+                f"\n   Tiempo: {format_time(t0)} — {format_time(t1)}"
+            )
+        if self._mode == "chunks" and self._session:
+            mis = sum(1 for s in self._session.slots if not s.jpeg_pose_aligned)
+            if mis:
+                lines.append(
+                    f"\n\n⚠ {mis} JPEG(s) con DESFASE jpg↔pose "
+                    f"(ver diagnose_chunk_sync.py)."
+                )
         self.panel.configure(state=tk.NORMAL)
         self.panel.delete("1.0", tk.END)
         self.panel.insert(tk.END, "\n".join(lines))
@@ -380,79 +465,139 @@ class HybridArmViewer:
                 x0, y0, x1, y1 = box
                 cv2.rectangle(out, (x0, y0), (x1, y1), (100, 200, 255), 2, cv2.LINE_AA)
         fh = self._hybrid_list()[i]
-        self._draw_banner(out, fh, i, w, note)
+        self._draw_overlay_simple(out, fh, pose, w, h, coord_mode, imgsz)
+        slot = self._session.slots[i] if self._mode == "chunks" and self._session else None
+        self._draw_banner(out, fh, i, w, note, slot=slot, coord_mode=coord_mode)
         self._show_bgr(out)
-        self._update_panel_live(i, fh, note)
 
-    def _draw_banner(self, frame: np.ndarray, fh, i: int, w: int, note: str) -> None:
-        msgs: list[str] = []
-        for arm in ("right", "left"):
-            if fh.extend.get(arm):
-                msgs.append(f"EXTENDIDO {ARM_ES[arm]}")
-            if fh.body.get(arm):
-                msgs.append(f"MANO AL CUERPO {ARM_ES[arm]}")
-        if not msgs:
-            msgs.append("sin señal híbrida")
-        y0 = 28
-        for j, msg in enumerate(msgs[:4]):
-            is_body = "CUERPO" in msg
-            color = (40, 90, 200) if is_body else (40, 160, 80)
-            cv2.rectangle(
-                frame, (8, y0 + j * 34 - 22), (min(w - 8, 8 + 14 * len(msg)), y0 + j * 34 + 6), color, -1
-            )
+    def _draw_overlay_simple(
+        self,
+        frame: np.ndarray,
+        fh,
+        pose: np.ndarray | None,
+        w: int,
+        h: int,
+        coord_mode: str,
+        imgsz: int,
+    ) -> None:
+        if pose is None:
+            return
+        for arm in ("left", "right"):
+            if not fh.wrist_visible.get(arm, False):
+                continue
+            if not fh.body_confirmed.get(arm, False) and not fh.body.get(arm, False):
+                continue
+            pt = wrist_pixel(pose, arm, w, h, coord_mode=coord_mode, imgsz=imgsz)
+            if pt is None:
+                continue
+            if not fh.body_confirmed.get(arm, False):
+                cv2.circle(frame, pt, 10, (80, 80, 80), 2, cv2.LINE_AA)
+                continue
+            z = zone_label_es(fh.body_zone.get(arm, "—"))
+            cv2.circle(frame, pt, 22, (30, 120, 255), 3, cv2.LINE_AA)
+            cv2.circle(frame, pt, 8, (30, 120, 255), -1, cv2.LINE_AA)
+            label = f"{ARM_ES[arm]}: {z}"
             cv2.putText(
                 frame,
-                msg,
-                (14, y0 + j * 34),
+                label,
+                (pt[0] + 12, max(24, pt[1] - 8)),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.65,
-                (255, 255, 255),
+                0.62,
+                (30, 120, 255),
+                2,
+                cv2.LINE_AA,
+            )
+
+    def _draw_banner(
+        self,
+        frame: np.ndarray,
+        fh,
+        i: int,
+        w: int,
+        note: str,
+        *,
+        slot=None,
+        coord_mode: str = "video",
+    ) -> None:
+        if slot is not None:
+            sync_ok = bool(slot.jpeg_pose_aligned)
+            src = slot.pose_source
+            if sync_ok:
+                extra = ""
+                if slot.dense_jpeg and not slot.sparse_seq_match:
+                    extra = "  (dense: sparse seq distinto, OK)"
+                sync_line = f"pose={src} ({coord_mode})  overlay OK{extra}"
+                sync_color = (140, 220, 140)
+            elif src == "chunk_npy":
+                sync_line = (
+                    f"pose={src} ({coord_mode})  "
+                    "letterbox en JPEG denso — ROI no fiable"
+                )
+                sync_color = (60, 100, 255)
+            else:
+                sync_line = f"pose={src} ({coord_mode})  overlay dudoso"
+                sync_color = (80, 80, 255)
+            cv2.putText(
+                frame,
+                sync_line,
+                (14, frame.shape[0] - 44),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.48,
+                sync_color,
+                1,
+                cv2.LINE_AA,
+            )
+        msgs: list[str] = []
+        for arm in ("right", "left"):
+            if not fh.body_confirmed.get(arm, False):
+                continue
+            z = zone_label_es(fh.body_zone.get(arm, "—"))
+            msgs.append(
+                f">={BODY_CONFIRM_DWELL_S:g}s  {ARM_ES[arm]} en {z.upper()}"
+            )
+        y0 = 36
+        if msgs:
+            for j, msg in enumerate(msgs[:2]):
+                cv2.rectangle(
+                    frame,
+                    (8, y0 + j * 42 - 26),
+                    (min(w - 8, 8 + int(11 * len(msg))), y0 + j * 42 + 10),
+                    (25, 70, 200),
+                    -1,
+                )
+                cv2.putText(
+                    frame,
+                    msg,
+                    (16, y0 + j * 42),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.72,
+                    (255, 255, 255),
+                    2,
+                    cv2.LINE_AA,
+                )
+        else:
+            cv2.putText(
+                frame,
+                f"(sin contacto >= {BODY_CONFIRM_DWELL_S:g} s)",
+                (14, y0),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.62,
+                (160, 165, 175),
                 2,
                 cv2.LINE_AA,
             )
         t = i / max(self._play_fps, 1e-6)
-        footer = note if self._mode == "chunks" else f"f{i}  t={format_time(t)}"
+        footer = f"t={format_time(t)}" if self._mode == "video" else format_time(t)
         cv2.putText(
             frame,
-            footer[:80],
+            footer,
             (14, frame.shape[0] - 14),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            (220, 220, 220),
+            0.55,
+            (200, 200, 200),
             1,
             cv2.LINE_AA,
         )
-
-    def _update_panel_live(self, i: int, fh, note: str) -> None:
-        lines = [
-            f"\n── Índice {i} ──\n",
-            f"{note or '—'}\n",
-            f"motion torso: {fh.torso_motion:.4f}\n\n",
-        ]
-        for arm in ("right", "left"):
-            es = ARM_ES[arm]
-            lines.append(
-                f"{es}:  EXTENDER={'SÍ' if fh.extend.get(arm) else 'no'}"
-                f"   CUERPO={'SÍ' if fh.body.get(arm) else 'no'}\n"
-            )
-            ax = fh.axis.get(arm, float("nan"))
-            ax_s = f"{ax:.3f}" if np.isfinite(ax) else "—"
-            E = fh.E.get(arm)
-            e_s = f"{E:.2f}" if E is not None else "—"
-            lines.append(f"  eje={ax_s}  E={e_s}  fase={fh.phase.get(arm)}\n")
-            if fh.wrist_in_torso.get(arm):
-                lines.append("  muñeca dentro ROI torso\n")
-        self.panel.configure(state=tk.NORMAL)
-        text_all = self.panel.get("1.0", tk.END)
-        if "── Índice" in text_all:
-            head = text_all.split("── Índice")[0]
-            self.panel.delete("1.0", tk.END)
-            self.panel.insert(tk.END, head.rstrip() + "\n")
-        else:
-            self.panel.delete("1.0", tk.END)
-            self.panel.insert(tk.END, text_all.split("──")[0] if "──" in text_all else "")
-        self.panel.insert(tk.END, "".join(lines))
-        self.panel.configure(state=tk.DISABLED)
 
     def _show_bgr(self, bgr: np.ndarray) -> None:
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)

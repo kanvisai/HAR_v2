@@ -15,7 +15,6 @@ if str(_FRAMES) not in sys.path:
 from har_actions.pose import frame_aspect
 from kanvis_sync import SessionAlign
 from pocket_filter.arm_reach_fsm import LS, RS, LE, RE, LW, RW, LH, RH, ReachConfig, process_clip
-from pocket_filter.arm_reach_view import fsm_at_frame
 from pocket_filter.evaluate import _wrist_axis_series
 from pocket_filter.io import load_poses_array
 
@@ -30,6 +29,175 @@ except ImportError:
 
 WRIST = {"left": LW, "right": RW}
 ARM_ES = {"left": "izquierdo", "right": "derecho"}
+
+BODY_CONFIRM_DWELL_S = 1.0
+
+ZONE_ES: dict[str, str] = {
+    "pocket_l": "bolsillo izquierdo",
+    "pocket_r": "bolsillo derecho",
+    "pecho": "pecho",
+    "vientre": "vientre/cadera",
+    "torso": "torso",
+    "pierna": "pierna",
+    "—": "—",
+}
+
+
+def zone_label_es(code: str) -> str:
+    return ZONE_ES.get(code, code)
+
+
+def wrist_body_zone(
+    pose: np.ndarray,
+    arm: str,
+    w: int,
+    h: int,
+    *,
+    coord_mode: str = "video",
+    imgsz: int = 640,
+) -> str:
+    """
+    Zona aproximada en la imagen (píxel de muñeca vs caja torso).
+    Sin modelo extra: no distingue tejido, solo región geométrica.
+    """
+    box = torso_box(pose, w, h, margin=0.10, coord_mode=coord_mode, imgsz=imgsz)
+    wp = _pixel(pose, WRIST[arm], w, h, coord_mode=coord_mode, imgsz=imgsz)
+    if box is None or wp is None:
+        return "—"
+    x0, y0, x1, y1 = box
+    wx, wy = wp
+    bh = max(1, y1 - y0)
+    if wy > y1 + 0.12 * bh:
+        return "pierna"
+    bw = max(1, x1 - x0)
+    rx = (wx - x0) / bw
+    ry = (wy - y0) / bh
+    if ry < 0.40 and 0.22 < rx < 0.78:
+        return "pecho"
+    if ry >= 0.50:
+        if rx < 0.40:
+            return "pocket_l"
+        if rx > 0.60:
+            return "pocket_r"
+        return "vientre"
+    return "torso"
+
+
+def wrist_pixel(
+    pose: np.ndarray,
+    arm: str,
+    w: int,
+    h: int,
+    *,
+    coord_mode: str = "video",
+    imgsz: int = 640,
+) -> tuple[int, int] | None:
+    p = _pixel(pose, WRIST[arm], w, h, coord_mode=coord_mode, imgsz=imgsz)
+    if p is None:
+        return None
+    return int(round(p[0])), int(round(p[1]))
+
+
+@dataclass(frozen=True)
+class HandNearConfig:
+    """
+    Mano al torso sin exigir extensión previa.
+
+    Dos bandas:
+    · marcha clara (gait / pico reciente alto) → veto sin miramientos;
+    · resto → reglas graduales para no perder gestos reales en parada o paso lento.
+    """
+
+    axis_tuck: float = 0.28
+    axis_tuck_margin: float = 1.12
+    axis_tuck_gray: float = 0.24
+    axis_tuck_deep: float = 0.18
+    axis_tuck_pocket_walk: float = 0.25
+    gait_hard_veto: float = 0.50
+    gait_soft_high: float = 0.30
+    gait_peak_lookback_s: float = 0.65
+    motion_min: float = 0.012
+    motion_gait_max: float = 0.22
+
+
+def gait_peak_recent(
+    gait: np.ndarray,
+    frame_i: int,
+    *,
+    fps: float,
+    lookback_s: float,
+) -> float:
+    """Máximo gait en ventana causal (marcha reciente)."""
+    if gait.size == 0:
+        return 0.0
+    w = max(1, int(round(lookback_s * max(fps, 1e-6))))
+    i0 = max(0, int(frame_i) - w + 1)
+    i1 = min(len(gait), int(frame_i) + 1)
+    if i0 >= i1:
+        return float(gait[min(frame_i, len(gait) - 1)])
+    return float(np.nanmax(gait[i0:i1]))
+
+
+def wrist_visible(pose: np.ndarray, arm: str, *, manifest_ok: bool | None = None) -> bool:
+    if manifest_ok is False:
+        return False
+    j = WRIST[arm]
+    return bool(np.isfinite(pose[j]).all())
+
+
+def hand_near_body(
+    *,
+    pose: np.ndarray,
+    arm: str,
+    axis: float,
+    gait: float,
+    gait_peak: float,
+    inside_torso: bool,
+    torso_motion: float,
+    cfg: HandNearConfig,
+) -> tuple[bool, str]:
+    """
+    Devuelve (activo, motivo breve). Si la muñeca no es visible, (False, 'sin_mano').
+    """
+    if not wrist_visible(pose, arm):
+        return False, "sin_mano"
+    if not np.isfinite(axis):
+        return False, "sin_eje"
+    g = float(gait)
+    gp = float(max(gait_peak, g))
+    clear_march = gp >= cfg.gait_hard_veto
+    ax = float(axis)
+
+    if inside_torso and ax <= cfg.axis_tuck_deep:
+        return True, "contacto_fuerte"
+    if inside_torso and ax <= cfg.axis_tuck_pocket_walk:
+        if clear_march:
+            return True, "bolsillo_en_marcha"
+        return True, "roi+eje"
+
+    if clear_march:
+        return False, "marcha_clara"
+
+    gray = gp >= cfg.gait_soft_high or g >= cfg.gait_soft_high
+    if gray:
+        if inside_torso and ax <= cfg.axis_tuck_gray:
+            return True, "gris_roi+eje"
+        if inside_torso and ax <= cfg.axis_tuck_deep * 1.08:
+            return True, "gris_tuck"
+        return False, "gris_marcha"
+
+    if inside_torso and ax <= cfg.axis_tuck:
+        return True, "roi+eje"
+    if inside_torso and ax <= cfg.axis_tuck * cfg.axis_tuck_margin:
+        return True, "roi_proximo"
+    if (
+        inside_torso
+        and ax <= cfg.axis_tuck
+        and g < cfg.motion_gait_max
+        and torso_motion >= cfg.motion_min
+    ):
+        return True, "roi+contacto_img"
+    return False, "lejos"
 
 
 def _pixel(
@@ -111,6 +279,12 @@ class FrameHybrid:
     phase: dict[str, str]
     E: dict[str, float | None]
     wrist_in_torso: dict[str, bool]
+    wrist_visible: dict[str, bool]
+    body_reason: dict[str, str]
+    body_zone: dict[str, str]
+    body_confirmed: dict[str, bool]
+    gait: float
+    gait_peak: float
     torso_motion: float
 
 
@@ -134,10 +308,10 @@ class HybridTrack:
         video: Path,
         *,
         fps: float | None = None,
-        axis_tuck: float = 0.26,
-        motion_min: float = 0.012,
+        near_cfg: HandNearConfig | None = None,
         progress: callable | None = None,
     ) -> "HybridTrack":
+        cfg_htb = near_cfg or HandNearConfig()
         poses_path = video.parent / "merged.npy"
         if not poses_path.is_file():
             raise FileNotFoundError(f"Falta merged.npy en {video.parent}")
@@ -192,50 +366,84 @@ class HybridTrack:
 
         frames: list[FrameHybrid] = []
         w, h = frame_wh or (1280, 720)
+        gait_raw = fsm.get("gait")
+        gait_arr = (
+            np.asarray(gait_raw, dtype=np.float64)
+            if gait_raw is not None
+            else np.zeros(T, dtype=np.float64)
+        )
         for vi in range(T):
             pose, _, coord_mode = align.pose_for_video_frame(vi)
             motion = float(motions[vi])
-            ph = fsm_at_frame(fsm, vi, veto_spans=fsm.get("veto_spans"))
-            per = ph.get("per_arm") or {}
+            gait_f = float(gait_arr[vi]) if vi < len(gait_arr) else 0.0
+            gait_pk = gait_peak_recent(
+                gait_arr,
+                vi,
+                fps=fps_pose,
+                lookback_s=cfg_htb.gait_peak_lookback_s,
+            )
             ext: dict[str, bool] = {}
             bod: dict[str, bool] = {}
             axd: dict[str, float] = {}
             phd: dict[str, str] = {}
             Ed: dict[str, float | None] = {}
             ins: dict[str, bool] = {}
+            vis: dict[str, bool] = {}
+            reasons: dict[str, str] = {}
+            zones: dict[str, str] = {"left": "—", "right": "—"}
+            conf: dict[str, bool] = {"left": False, "right": False}
             if pose is None:
                 for arm in ("left", "right"):
-                    ext[arm] = bod[arm] = ins[arm] = False
+                    ext[arm] = bod[arm] = ins[arm] = vis[arm] = False
                     axd[arm] = float("nan")
                     phd[arm] = "none"
                     Ed[arm] = None
+                    reasons[arm] = "sin_pose"
             else:
                 for arm in ("left", "right"):
+                    vis[arm] = wrist_visible(pose, arm)
                     ax = float(axis_l[vi] if arm == "left" else axis_r[vi])
-                    pa = per.get(arm) or {}
-                    phase = str(pa.get("phase") or "none")
-                    st_name = str(pa.get("state_name") or "?")
-                    E = pa.get("E")
-                    Ef = float(E) if E is not None else None
-                    inside = wrist_inside_torso(
-                        pose,
-                        arm,
-                        w,
-                        h,
-                        coord_mode=coord_mode,
-                        imgsz=align.inference_imgsz,
+                    inside = (
+                        wrist_inside_torso(
+                            pose,
+                            arm,
+                            w,
+                            h,
+                            coord_mode=coord_mode,
+                            imgsz=align.inference_imgsz,
+                        )
+                        if vis[arm]
+                        else False
                     )
-                    geom_near = np.isfinite(ax) and ax <= axis_tuck
-                    img_near = inside and (geom_near or motion >= motion_min)
-                    fsm_ext = phase == "extended" or st_name == "EXTENDED_HOLD"
-                    hybrid_ext = fsm_ext or (Ef is not None and Ef >= cfg.th_enter * 0.9)
-                    hybrid_body = img_near or (geom_near and inside)
-                    ext[arm] = bool(hybrid_ext)
-                    bod[arm] = bool(hybrid_body)
+                    near, why = hand_near_body(
+                        pose=pose,
+                        arm=arm,
+                        axis=ax,
+                        gait=gait_f,
+                        gait_peak=gait_pk,
+                        inside_torso=inside,
+                        torso_motion=motion,
+                        cfg=cfg_htb,
+                    )
+                    ext[arm] = False
+                    bod[arm] = near
+                    zones[arm] = (
+                        wrist_body_zone(
+                            pose,
+                            arm,
+                            w,
+                            h,
+                            coord_mode=coord_mode,
+                            imgsz=align.inference_imgsz,
+                        )
+                        if near and vis[arm]
+                        else "—"
+                    )
                     axd[arm] = ax
-                    phd[arm] = phase
-                    Ed[arm] = Ef
+                    phd[arm] = "—"
+                    Ed[arm] = None
                     ins[arm] = inside
+                    reasons[arm] = why
             frames.append(
                 FrameHybrid(
                     extend=ext,
@@ -244,9 +452,16 @@ class HybridTrack:
                     phase=phd,
                     E=Ed,
                     wrist_in_torso=ins,
+                    wrist_visible=vis,
+                    body_reason=reasons,
+                    body_zone=zones,
+                    body_confirmed=conf,
+                    gait=gait_f,
+                    gait_peak=gait_pk,
                     torso_motion=motion,
                 )
             )
+        finalize_body_confirmation(frames, fps_pose)
         if progress:
             progress(T, T)
         return cls(
@@ -262,6 +477,46 @@ class HybridTrack:
             torso_motion=motions,
             frames=frames,
         )
+
+
+def finalize_body_confirmation(
+    frames: list[FrameHybrid],
+    fps: float,
+    *,
+    dwell_s: float = BODY_CONFIRM_DWELL_S,
+) -> None:
+    """Marca body_confirmed solo en tramos con mano al cuerpo ≥ dwell_s."""
+    min_len = max(1, int(round(dwell_s * max(float(fps), 1e-6))))
+    n = len(frames)
+    for arm in ("left", "right"):
+        active = [False] * n
+        for a, b in runs_for_arm(frames, arm, "body", min_len):
+            for i in range(a, b + 1):
+                active[i] = True
+        for i, fh in enumerate(frames):
+            fh.body_confirmed[arm] = active[i]
+
+
+def confirmed_body_spans(
+    frames: list[FrameHybrid],
+    fps: float,
+    *,
+    dwell_s: float = BODY_CONFIRM_DWELL_S,
+) -> list[tuple[str, int, int, str, float]]:
+    """(arm, i0, i1, zone_code, duration_s)."""
+    min_len = max(1, int(round(dwell_s * max(float(fps), 1e-6))))
+    dt = 1.0 / max(float(fps), 1e-6)
+    out: list[tuple[str, int, int, str, float]] = []
+    for arm in ("left", "right"):
+        for a, b in runs_for_arm(frames, arm, "body", min_len):
+            zones = [
+                fh.body_zone.get(arm, "—")
+                for fh in frames[a : b + 1]
+                if fh.body.get(arm)
+            ]
+            zone = max(set(zones), key=zones.count) if zones else "—"
+            out.append((arm, a, b, zone, (b - a + 1) * dt))
+    return out
 
 
 def runs_for_arm(frames: list[FrameHybrid], arm: str, key: str, min_len: int) -> list[tuple[int, int]]:
