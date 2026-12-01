@@ -43,7 +43,7 @@ from hybrid_chunk_loader import (
 )
 from overlay import draw_skeleton
 
-DEFAULT_BROWSE = Path("/home/debian/Documentos/Kanvis/RobosPablo10NoviembreTanda1")
+DEFAULT_BROWSE = Path("/home/debian/Documentos/Kanvis/videos30noviembre")
 
 
 class HybridArmViewer:
