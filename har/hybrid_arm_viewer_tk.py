@@ -8,6 +8,7 @@ Visor híbrido: mp4 o carpeta sesión (chunk_*/frames + poses_full).
 """
 from __future__ import annotations
 
+import os
 import sys
 import tkinter as tk
 from pathlib import Path
@@ -44,6 +45,7 @@ from hybrid_chunk_loader import (
 from overlay import draw_skeleton
 
 DEFAULT_BROWSE = Path("/home/debian/Documentos/Kanvis/videos30noviembre")
+DEFAULT_POSE_POLICY = os.environ.get("HAR_POSE_POLICY", "chunk_only")
 
 
 class HybridArmViewer:
@@ -313,7 +315,11 @@ class HybridArmViewer:
             def prog(i: int, n: int) -> None:
                 self.status_var.set(f"JPEG {i}/{n}…")
 
-            self._session = HybridChunkSession.build(session, progress=prog)
+            self._session = HybridChunkSession.build(
+                session,
+                progress=prog,
+                pose_policy=DEFAULT_POSE_POLICY,
+            )
         except (FileNotFoundError, OSError) as exc:
             messagebox.showerror("Error", str(exc))
             self.status_var.set("Error al cargar carpeta.")
@@ -325,8 +331,10 @@ class HybridArmViewer:
         self.slider.configure(to=last)
         self.slider.set(0)
         n_chunks = len(discover_chunk_dirs(session))
+        pol = getattr(self._session, "pose_policy", DEFAULT_POSE_POLICY)
         self.status_var.set(
-            f"CHUNKS · {session.name} · {n_chunks} chunks · {self._session.n_frames} JPEGs · {session}"
+            f"CHUNKS · {session.name} · {n_chunks} chunks · "
+            f"{self._session.n_frames} JPEGs · pose={pol} · {session}"
         )
         self._write_spans_summary()
         self._write_har_v3_json()

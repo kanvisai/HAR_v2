@@ -81,6 +81,7 @@ def print_htb_sync_report(
     print(sep, flush=True)
     print("HAR hand-to-body — sync report", flush=True)
     print(f"  session: {session_dir.resolve()}", flush=True)
+    print(f"  pose_policy: {session.pose_policy}", flush=True)
     print(
         f"  JPEGs: {n}  timeline_fps: {session.timeline_fps}  "
         f"inference_imgsz: {session.inference_imgsz}",

@@ -101,7 +101,9 @@ def har_v3_from_chunk_session(
 
 def har_v3_session_reports(session_dir: Path) -> list[dict[str, Any]]:
     """Un dict por chunk_00X."""
-    session = HybridChunkSession.build(session_dir)
+    session = HybridChunkSession.build(
+        session_dir, pose_policy="chunk_only"
+    )
     chunk_ids = sorted({s.chunk_id for s in session.slots}, key=lambda x: x)
     return [har_v3_from_chunk_session(session, cid) for cid in chunk_ids]
 
@@ -113,11 +115,17 @@ def har_v3_chunk_report(chunk_dir: Path) -> dict[str, Any]:
     chunk_dir = chunk_dir.expanduser().resolve()
     if chunk_dir.name.startswith("chunk_"):
         session_dir = chunk_dir.parent
-        session = HybridChunkSession.build(session_dir)
+        session = HybridChunkSession.build(
+            session_dir,
+            pose_policy="chunk_only",
+            only_chunk_id=chunk_dir.name,
+        )
         print_htb_sync_report(session_dir, session)
         return har_v3_from_chunk_session(session, chunk_dir.name)
     if discover_chunk_dirs(chunk_dir):
-        session = HybridChunkSession.build(chunk_dir)
+        session = HybridChunkSession.build(
+            chunk_dir, pose_policy="chunk_only"
+        )
         print_htb_sync_report(chunk_dir, session)
         reports = [
             har_v3_from_chunk_session(session, cid)
