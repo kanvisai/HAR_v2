@@ -18,15 +18,23 @@ else
 fi
 
 mkdir -p "$CKPT_DIR"
-if [[ ! -f "$CKPT" ]]; then
-  echo "[setup] downloading epoch_5.pth (~6 GB)…"
-  if command -v wget >/dev/null; then
-    wget -O "$CKPT" "$CKPT_URL"
-  else
-    curl -L -o "$CKPT" "$CKPT_URL"
-  fi
-else
+# Incomplete wget leaves a short file; only skip if it looks complete (~5.5 GiB).
+if [[ -f "$CKPT" ]] && [[ "$(stat -c%s "$CKPT" 2>/dev/null || echo 0)" -gt 5000000000 ]]; then
   echo "[setup] checkpoint already present: $CKPT"
+else
+  echo "[setup] downloading epoch_5.pth (~5.5 GB) from Hugging Face Xet CDN…"
+  echo "[setup] wget de 1 conexión suele ir lento (CDN US). Preferimos aria2 / hf."
+  if command -v aria2c >/dev/null; then
+    aria2c -c -x 16 -s 16 -k 1M --file-allocation=none \
+      -d "$CKPT_DIR" -o epoch_5.pth "$CKPT_URL"
+  elif command -v hf >/dev/null; then
+    HF_XET_HIGH_PERFORMANCE=1 hf download ahmaddarkhalil/hoi-detr epoch_5.pth \
+      --local-dir "$CKPT_DIR"
+  elif command -v wget >/dev/null; then
+    wget -c -O "$CKPT" "$CKPT_URL"
+  else
+    curl -L -C - -o "$CKPT" "$CKPT_URL"
+  fi
 fi
 
 echo
