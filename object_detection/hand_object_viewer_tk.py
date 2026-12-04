@@ -61,11 +61,14 @@ class HandObjectViewer:
             "Objeto solo OWLv2/OWL alto + bbox. Bolsillo/borroso → sin afirmar."
         )
         self.status_var = tk.StringVar(value="Open a Kanvis session folder or mp4.")
+        self.frame_pos_var = tk.StringVar(value="—")
 
         self._build_ui()
         master.bind("<space>", lambda _e: self.toggle_play())
         master.bind("<Left>", lambda _e: self.step(-1))
         master.bind("<Right>", lambda _e: self.step(1))
+        master.bind("n", lambda _e: self.step(1))
+        master.bind("p", lambda _e: self.step(-1))
         master.bind("q", lambda _e: self._on_close())
         master.bind("v", lambda _e: self._toggle_clean_video())
         master.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -78,6 +81,12 @@ class HandObjectViewer:
         top.pack(fill=tk.X)
         ttk.Button(top, text="Open session…", command=self.open_session).pack(side=tk.LEFT, padx=4)
         ttk.Button(top, text="Open mp4…", command=self.open_video).pack(side=tk.LEFT, padx=4)
+        ttk.Button(top, text="◀ Anterior", command=lambda: self.step(-1)).pack(
+            side=tk.LEFT, padx=2
+        )
+        ttk.Button(top, text="Siguiente ▶", command=lambda: self.step(1)).pack(
+            side=tk.LEFT, padx=2
+        )
         ttk.Button(top, text="Play/Pause", command=self.toggle_play).pack(side=tk.LEFT, padx=4)
         owlvit_label = (
             "OWLv2 (activo por defecto)"
@@ -143,6 +152,20 @@ class HandObjectViewer:
 
         bot = ttk.Frame(self.master, padding=6)
         bot.pack(fill=tk.X)
+        nav = ttk.Frame(bot)
+        nav.pack(fill=tk.X, pady=(0, 4))
+        ttk.Button(nav, text="◀ Anterior", width=12, command=lambda: self.step(-1)).pack(
+            side=tk.LEFT, padx=4
+        )
+        ttk.Label(nav, textvariable=self.frame_pos_var).pack(side=tk.LEFT, padx=8)
+        ttk.Button(nav, text="Siguiente ▶", width=12, command=lambda: self.step(1)).pack(
+            side=tk.LEFT, padx=4
+        )
+        ttk.Label(
+            nav,
+            text="(← → o teclas p / n)",
+            foreground="#888888",
+        ).pack(side=tk.LEFT, padx=4)
         self.slider = tk.Scale(
             bot, from_=0, to=0, orient=tk.HORIZONTAL, command=self._on_slider
         )
@@ -315,6 +338,7 @@ class HandObjectViewer:
             ],
         }
         self._update_summary_panel(af)
+        self._update_frame_pos_label(i, af)
         self.json_panel.delete("1.0", tk.END)
         self.json_panel.insert(tk.END, json.dumps(panel, indent=2))
 
@@ -353,15 +377,26 @@ class HandObjectViewer:
         self.summary_panel.configure(state=tk.DISABLED)
 
     def _on_slider(self, val: str) -> None:
+        self._stop_play()
         self._index = int(float(val))
         self.draw()
 
-    def step(self, d: int) -> None:
+    def step(self, d: int, *, autoplay: bool = False) -> None:
         if not self._analysis:
             return
+        if not autoplay:
+            self._stop_play()
         self._index = int(np.clip(self._index + d, 0, self._n() - 1))
         self.slider.set(self._index)
         self.draw()
+
+    def _update_frame_pos_label(self, i: int, af) -> None:
+        n = self._n()
+        t = af.frame.ts_ms / 1000.0
+        vid_i = getattr(af.frame, "video_frame_index", af.frame.pose_index)
+        self.frame_pos_var.set(
+            f"Frame {i + 1}/{n}  ·  t={t:.2f}s  ·  vídeo f{vid_i}"
+        )
 
     def _toggle_clean_video(self) -> None:
         self._clean_video.set(not self._clean_video.get())
@@ -383,7 +418,7 @@ class HandObjectViewer:
         if self._index >= self._n() - 1:
             self._playing = False
             return
-        self.step(1)
+        self.step(1, autoplay=True)
         self._after = self.master.after(delay, self._tick)
 
     def _stop_play(self) -> None:
