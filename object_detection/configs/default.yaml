@@ -4,7 +4,7 @@ loader:
   export_fps: 3.0
   max_align_dt_ms: 70
   # mp4 / Triton: analizar como máximo N frames por segundo de vídeo (no cada frame)
-  video_sample_fps: 3.0
+  video_sample_fps: 6.0
 
 hand_roi:
   min_wrist_conf: 0.45

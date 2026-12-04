@@ -169,7 +169,7 @@ def load_clip_poses_video(
     chunk_id: str = "video",
     imgsz: int = 640,
     video_space: bool = True,
-    video_sample_fps: float | None = 3.0,
+    video_sample_fps: float | None = 6.0,
 ) -> SessionClip:
     """Vídeo ↔ poses_full; opcionalmente subsamplea a ~video_sample_fps Hz."""
     video_path = video_path.expanduser().resolve()
@@ -238,7 +238,7 @@ def load_triton_clip(
     clip_dir: Path,
     *,
     user_id: str | None = None,
-    video_sample_fps: float | None = 3.0,
+    video_sample_fps: float | None = 6.0,
 ) -> SessionClip:
     """Dataset Triton: clip.mp4 + user_X/poses_full.npy."""
     clip_dir = clip_dir.expanduser().resolve()
@@ -380,7 +380,7 @@ def load_session(
     *,
     only_chunk: str | None = None,
     user_id: str | None = None,
-    video_sample_fps: float | None = 3.0,
+    video_sample_fps: float | None = 6.0,
 ) -> SessionClip:
     session_dir = session_dir.expanduser().resolve()
     session_id = session_dir.name
@@ -507,7 +507,7 @@ def load_session(
 def load_video_clip(
     video_path: Path,
     *,
-    video_sample_fps: float | None = 3.0,
+    video_sample_fps: float | None = 6.0,
 ) -> SessionClip:
     """Mp4 + poses en la misma carpeta o carpeta Triton (user_*/poses_full.npy)."""
     video_path = video_path.expanduser().resolve()

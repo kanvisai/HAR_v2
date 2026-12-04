@@ -262,7 +262,7 @@ class HandObjectViewer:
 
     def _video_sample_fps(self) -> float | None:
         loader = self._cfg.get("loader") or {}
-        raw = loader.get("video_sample_fps", loader.get("export_fps", 3.0))
+        raw = loader.get("video_sample_fps", 6.0)
         if raw is None:
             return None
         try:
