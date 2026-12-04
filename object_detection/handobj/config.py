@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CONFIG = ROOT / "configs" / "default.yaml"
+
+_DEFAULT: dict = {
+    "hand_roi": {
+        "min_wrist_conf": 0.35,
+        "min_elbow_conf": 0.35,
+        "palm_offset": 0.35,
+        "roi_scale": 2.5,
+        "roi_scale_fallback": 0.18,
+        "roi_min_px": 48,
+        "roi_max_px": 220,
+        "upscale": 3,
+    },
+    "judges": {
+        "heuristic": {"enabled": True, "holding_edge_thresh": 0.042},
+        "owlvit": {"enabled": True, "model_id": "google/owlvit-base-patch32", "score_thresh": 0.12},
+    },
+    "fusion": {
+        "strict": True,
+        "holding_min_score": 0.38,
+        "empty_min_score": 0.32,
+        "require_bbox_for_holding": True,
+        "min_sharpness": 25.0,
+    },
+    "events": {"n_miss_frames": 3, "n_after_frames": 6},
+}
+
+
+def load_config(path: Path | None = None) -> dict:
+    p = path or DEFAULT_CONFIG
+    if not p.is_file():
+        return dict(_DEFAULT)
+    text = p.read_text(encoding="utf-8")
+    try:
+        import yaml
+
+        return yaml.safe_load(text)
+    except ImportError:
+        pass
+    try:
+        import json
+
+        return json.loads(text)
+    except json.JSONDecodeError:
+        try:
+            import yaml
+
+            return yaml.safe_load(text)
+        except ImportError:
+            return dict(_DEFAULT)

@@ -1,0 +1,41 @@
+# Restrictive hand-object policy (MVP until Hands23/VLM/SAM3 from Claude plan)
+
+loader:
+  export_fps: 3.0
+  max_align_dt_ms: 70
+
+hand_roi:
+  min_wrist_conf: 0.45
+  min_elbow_conf: 0.40
+  palm_offset: 0.35
+  roi_scale: 2.5
+  roi_scale_fallback: 0.18
+  roi_min_px: 48
+  roi_max_px: 220
+  context_expand: 0.20
+  upscale: 3
+
+judges:
+  heuristic:
+    enabled: false
+  owlvit:
+    enabled: true
+    model_id: google/owlvit-base-patch32
+    queries:
+      - "a product in hand"
+      - "a bottle or package held in hand"
+      - "an empty hand"
+    score_thresh: 0.25
+
+fusion:
+  strict: true
+  require_owlvit_for_holding: true
+  holding_min_score: 0.38
+  empty_min_score: 0.32
+  require_bbox_for_holding: true
+  min_sharpness: 25.0
+  pocket_override_min_score: 0.55
+
+events:
+  n_miss_frames: 3
+  n_after_frames: 6

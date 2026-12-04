@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from handobj.pipeline import AnalyzedFrame
+from handobj.viz.summary import frame_headline, hand_verdict_line
+
+
+@dataclass
+class OverlayDrawOptions:
+    skeleton: bool = True
+    person_bbox: bool = True
+    hand_roi: bool = True
+    obj_bbox: bool = True
+    on_video_text: bool = True
+
+COLORS = {
+    "holding": (40, 180, 40),
+    "empty": (140, 140, 140),
+    "unknown": (60, 100, 220),
+}
+
+
+def draw_skeleton(kpts: np.ndarray, frame: np.ndarray) -> None:
+    edges = [(0, 2), (2, 4), (1, 3), (3, 5), (0, 1), (0, 6), (1, 7), (6, 7)]
+    for a, b in edges:
+        if not np.isfinite(kpts[a, :2]).all() or not np.isfinite(kpts[b, :2]).all():
+            continue
+        p1 = (int(kpts[a, 0]), int(kpts[a, 1]))
+        p2 = (int(kpts[b, 0]), int(kpts[b, 1]))
+        cv2.line(frame, p1, p2, (200, 200, 60), 2, cv2.LINE_AA)
+    for j in range(8):
+        if np.isfinite(kpts[j, :2]).all():
+            cv2.circle(
+                frame,
+                (int(kpts[j, 0]), int(kpts[j, 1])),
+                4,
+                (50, 120, 255),
+                -1,
+                cv2.LINE_AA,
+            )
+
+
+def draw_analyzed_frame(
+    af: AnalyzedFrame,
+    bgr: np.ndarray,
+    *,
+    options: OverlayDrawOptions | None = None,
+) -> np.ndarray:
+    opts = options or OverlayDrawOptions()
+    out = bgr.copy()
+    fr = af.frame
+    if opts.skeleton and fr.kpts is not None:
+        draw_skeleton(fr.kpts, out)
+    if opts.person_bbox and fr.person_bbox is not None:
+        x0, y0, x1, y1 = fr.person_bbox
+        cv2.rectangle(out, (x0, y0), (x1, y1), (255, 160, 0), 1, cv2.LINE_AA)
+    for side, roi, fused in (
+        ("L", af.left_roi, af.left),
+        ("R", af.right_roi, af.right),
+    ):
+        if fused is None:
+            lab = "unknown"
+        else:
+            lab = fused.label
+        color = COLORS.get(lab, (200, 200, 200))
+        if opts.hand_roi and roi is not None:
+            x0, y0, x1, y1 = roi
+            cv2.rectangle(out, (x0, y0), (x1, y1), color, 2, cv2.LINE_AA)
+            if opts.on_video_text:
+                cv2.putText(
+                    out,
+                    f"{side}:{lab}",
+                    (x0, max(20, y0 - 6)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    color,
+                    2,
+                    cv2.LINE_AA,
+                )
+        if opts.obj_bbox and fused and fused.obj_bbox_xyxy is not None:
+            ox0, oy0, ox1, oy1 = fused.obj_bbox_xyxy
+            cv2.rectangle(out, (ox0, oy0), (ox1, oy1), (0, 255, 255), 2, cv2.LINE_AA)
+    if not opts.on_video_text:
+        return out
+    ts = fr.ts_ms / 1000.0
+    cv2.putText(
+        out,
+        f"{fr.chunk_id} f{fr.frame_idx_global} t={ts:.2f}s",
+        (10, out.shape[0] - 12),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.5,
+        (220, 220, 220),
+        1,
+        cv2.LINE_AA,
+    )
+    headline = frame_headline(
+        af.left,
+        af.right,
+        left_roi_ok=af.left_roi is not None,
+        right_roi_ok=af.right_roi is not None,
+    )
+    if "OBJETO EN" in headline and "SIN OBJETO" not in headline:
+        hl_color = (60, 220, 80)
+    elif "VACÍA" in headline and "NO EVALUABLE" not in headline:
+        hl_color = (200, 200, 200)
+    elif "NO VISIBLES" in headline or "SIN OBJETO AFIRMADO" in headline:
+        hl_color = (120, 180, 255)
+    else:
+        hl_color = (80, 160, 255)
+    cv2.rectangle(out, (0, 0), (out.shape[1], 56), (20, 22, 28), -1)
+    cv2.putText(
+        out,
+        headline,
+        (12, 38),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.85,
+        hl_color,
+        2,
+        cv2.LINE_AA,
+    )
+    y = 72
+    for side, fused, roi in (
+        ("left", af.left, af.left_roi),
+        ("right", af.right, af.right_roi),
+    ):
+        short, _det = hand_verdict_line(side, fused, roi_missing=roi is None)
+        c = COLORS.get(fused.label if fused else "unknown", (180, 180, 180))
+        cv2.putText(
+            out,
+            short,
+            (12, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.58,
+            c,
+            2,
+            cv2.LINE_AA,
+        )
+        y += 26
+    return out

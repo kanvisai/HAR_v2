@@ -39,6 +39,44 @@ OVERLAY_COORD = {
     "chunk_npy": "letterbox",
 }
 
+# JPEG denso debe coincidir con clip_buffer[f]; si no, es live/sparse y va poses_full.
+JPEG_CLIP_ALIGN_MSE_MAX = 130.0
+
+
+class _ClipVideoCache:
+    def __init__(self, mp4: Path) -> None:
+        self._mp4 = mp4
+        self._cap: cv2.VideoCapture | None = None
+
+    def frame(self, index: int) -> np.ndarray | None:
+        if not self._mp4.is_file():
+            return None
+        if self._cap is None:
+            self._cap = cv2.VideoCapture(str(self._mp4))
+            if not self._cap.isOpened():
+                self._cap = None
+                return None
+        self._cap.set(cv2.CAP_PROP_POS_FRAMES, int(index))
+        ok, bgr = self._cap.read()
+        return bgr if ok else None
+
+    def close(self) -> None:
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
+
+
+def jpeg_matches_clip_buffer(
+    bgr: np.ndarray, clip_frame: np.ndarray | None
+) -> bool | None:
+    """True si el JPEG es el mismo frame que clip_buffer[i]; None si no comparable."""
+    if clip_frame is None or bgr.shape != clip_frame.shape:
+        return None
+    mse = float(
+        np.mean((bgr.astype(np.float32) - clip_frame.astype(np.float32)) ** 2)
+    )
+    return mse <= JPEG_CLIP_ALIGN_MSE_MAX
+
 
 def _chunk_dense_jpeg(chunk_meta: dict, frames_meta: dict | None) -> bool:
     """JPEG = frame del clip_buffer (coords vídeo), no crop letterbox YOLO."""
@@ -51,10 +89,21 @@ def _chunk_dense_jpeg(chunk_meta: dict, frames_meta: dict | None) -> bool:
     return False
 
 
-def overlay_coord_mode(pose_source: str, *, dense_jpeg: bool) -> str:
+def overlay_coord_mode(
+    pose_source: str,
+    *,
+    dense_jpeg: bool,
+    materialized_from_dense: bool = False,
+) -> str:
     if pose_source == "playback":
         return "video"
     if pose_source == "merged" and dense_jpeg:
+        return "video"
+    if (
+        pose_source == "chunk_npy"
+        and dense_jpeg
+        and materialized_from_dense
+    ):
         return "video"
     return OVERLAY_COORD.get(pose_source, "letterbox")
 
@@ -119,29 +168,62 @@ def _overlay_pose(
     jpeg_video_i: int,
     pose_global_i: int,
     dense_jpeg: bool = False,
+    use_video_track: bool = True,
 ) -> tuple[np.ndarray, str]:
-    # JPEG denso ↔ frame del vídeo: playback es la pose del track (1 persona).
-    if playback is not None and 0 <= jpeg_video_i < len(playback):
-        p = playback[jpeg_video_i]
-        if count_valid_joints(p) >= 2:
-            return p, "playback"
-    # JPEG dense: merged[jpeg_video_i] está en espacio vídeo (no letterbox poses_full).
-    if dense_jpeg and merged is not None and 0 <= jpeg_video_i < len(merged):
-        p = merged[jpeg_video_i]
-        if count_valid_joints(p) >= 2:
-            return p, "merged"
-    pose_video_aligned = jpeg_video_i == pose_global_i
-    if pose_video_aligned and merged is not None and 0 <= jpeg_video_i < len(merged):
-        p = merged[jpeg_video_i]
-        if count_valid_joints(p) >= 2:
-            return p, "merged"
-    if count_valid_joints(local_pose) >= 2 and not dense_jpeg:
+    """Elige fila de pose para dibujar sobre el JPEG."""
+    if dense_jpeg and use_video_track:
+        if playback is not None and 0 <= jpeg_video_i < len(playback):
+            p = playback[jpeg_video_i]
+            if count_valid_joints(p) >= 2:
+                return p, "playback"
+        if merged is not None and 0 <= jpeg_video_i < len(merged):
+            p = merged[jpeg_video_i]
+            if count_valid_joints(p) >= 2:
+                return p, "merged"
+    if count_valid_joints(local_pose) >= 2:
         return local_pose, "chunk_npy"
     if merged is not None and 0 <= pose_global_i < len(merged):
         p = merged[pose_global_i]
         if count_valid_joints(p) >= 2:
             return p, "merged"
     return local_pose, "chunk_npy"
+
+
+def resolve_overlay_for_frame(
+    *,
+    local_pose: np.ndarray,
+    playback: np.ndarray | None,
+    pb_valid: np.ndarray | None,
+    merged: np.ndarray | None,
+    jpeg_video_i: int,
+    pose_global_i: int,
+    dense_jpeg: bool,
+    chunk_kmeta: dict,
+    bgr: np.ndarray,
+    clip_cache: _ClipVideoCache | None,
+) -> tuple[np.ndarray, str, str]:
+    use_video_track = False
+    if dense_jpeg:
+        clip_bgr = clip_cache.frame(jpeg_video_i) if clip_cache else None
+        match = jpeg_matches_clip_buffer(bgr, clip_bgr)
+        use_video_track = match is not False
+    overlay, pose_source = _overlay_pose(
+        local_pose=local_pose,
+        playback=playback,
+        pb_valid=pb_valid,
+        merged=merged,
+        jpeg_video_i=jpeg_video_i,
+        pose_global_i=pose_global_i,
+        dense_jpeg=dense_jpeg,
+        use_video_track=use_video_track,
+    )
+    materialized = bool(chunk_kmeta.get("materialized_from_dense"))
+    coord_mode = overlay_coord_mode(
+        pose_source,
+        dense_jpeg=dense_jpeg,
+        materialized_from_dense=materialized,
+    )
+    return overlay, pose_source, coord_mode
 
 
 @dataclass
@@ -300,14 +382,13 @@ class HybridChunkSession:
         fps_default = 12.0
         imgsz = _inference_imgsz(session_dir)
         use_session = pose_policy == "session_hybrid"
-        playback = pb_valid = None
+        playback, pb_valid = _load_playback_poses(session_dir)
         merged: np.ndarray | None = None
+        merged_path = session_dir / "merged.npy"
+        if merged_path.is_file():
+            merged, _ = load_poses_array(merged_path)
         axis_m_l = axis_m_r = axis_pb_l = axis_pb_r = None
         if use_session:
-            playback, pb_valid = _load_playback_poses(session_dir)
-            merged_path = session_dir / "merged.npy"
-            if merged_path.is_file():
-                merged, _ = load_poses_array(merged_path)
             if merged is not None and len(merged) > 0:
                 axis_m_l = _wrist_axis_series(merged, LW, LS, LH, aspect)
                 axis_m_r = _wrist_axis_series(merged, RW, RS, RH, aspect)
@@ -324,6 +405,7 @@ class HybridChunkSession:
         timeline_fps = fps_default
 
         total_slots = 0
+        clip_cache = _ClipVideoCache(video)
         for chunk_dir in chunks:
             manifest = _load_frames_manifest(chunk_dir)
             if not manifest:
@@ -374,34 +456,28 @@ class HybridChunkSession:
                 jpeg_vi = jpeg_video_frame_index(chunk_kmeta, entry, video_fps=fps)
                 pose_gi = pose_global_sequence_id(chunk_kmeta, si)
                 sparse_seq_match = jpeg_vi == pose_gi
-                if use_session:
-                    overlay, pose_source = _overlay_pose(
-                        local_pose=poses[si],
-                        playback=playback,
-                        pb_valid=pb_valid,
-                        merged=merged,
-                        jpeg_video_i=jpeg_vi,
-                        pose_global_i=pose_gi,
-                        dense_jpeg=dense_jpeg,
-                    )
-                    coord_mode = overlay_coord_mode(
-                        pose_source, dense_jpeg=dense_jpeg
-                    )
-                    if dense_jpeg:
-                        aligned = pose_source in ("playback", "merged") and (
-                            coord_mode == "video"
-                        )
-                    else:
-                        aligned = sparse_seq_match and pose_source != "chunk_npy"
-                else:
-                    overlay = poses[si]
-                    pose_source = "chunk_npy"
-                    coord_mode = _chunk_pose_coord_mode(dense_jpeg, chunk_kmeta)
-                    aligned = True
                 bgr = cv2.imread(str(jpg))
                 if bgr is None:
                     continue
                 h, w = bgr.shape[:2]
+                overlay, pose_source, coord_mode = resolve_overlay_for_frame(
+                    local_pose=poses[si],
+                    playback=playback,
+                    pb_valid=pb_valid,
+                    merged=merged,
+                    jpeg_video_i=jpeg_vi,
+                    pose_global_i=pose_gi,
+                    dense_jpeg=dense_jpeg,
+                    chunk_kmeta=chunk_kmeta,
+                    bgr=bgr,
+                    clip_cache=clip_cache,
+                )
+                if dense_jpeg:
+                    aligned = pose_source in ("playback", "merged") and (
+                        coord_mode == "video"
+                    )
+                else:
+                    aligned = pose_source == "chunk_npy"
                 frame_wh = (w, h)
                 motion = 0.0
                 box = torso_box(
@@ -557,6 +633,7 @@ class HybridChunkSession:
                 if progress and total_slots % 10 == 0:
                     progress(total_slots, total_slots + 1)
 
+        clip_cache.close()
         if not slots:
             raise FileNotFoundError(
                 f"Ningún JPEG en chunk_*/frames/ con poses_full.npy bajo {session_dir}"
