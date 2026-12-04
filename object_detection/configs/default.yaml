@@ -3,7 +3,6 @@
 loader:
   export_fps: 3.0
   max_align_dt_ms: 70
-  # mp4 / Triton: analizar como máximo N frames por segundo de vídeo (no cada frame)
   video_sample_fps: 6.0
 
 hand_roi:
@@ -23,19 +22,18 @@ judges:
   owlvit:
     enabled: false
     model_id: google/owlv2-base-patch16-ensemble
-    queries:
-      - "a product in hand"
-      - "a bottle or package held in hand"
-      - "an empty hand"
     score_thresh: 0.25
   vlm:
     enabled: true
-    # En RTX 5090 puedes usar: Qwen/Qwen2.5-VL-7B-Instruct
-    model_id: Qwen/Qwen2-VL-2B-Instruct
-    prompt_path: configs/prompts/vlm_hand_v1.txt
+    dual_hands: true
+    patch_px: 160
+    palm_offset: 0.22
+    temporal_frames: 3
+    model_id: Qwen/Qwen2.5-VL-7B-Instruct
+    dual_prompt_path: configs/prompts/vlm_dual_hand_v1.txt
     min_confidence: 0.55
-    max_new_tokens: 180
-    require_bbox_for_holding: true
+    max_new_tokens: 200
+    require_bbox_for_holding: false
 
 fusion:
   strict: true
@@ -43,7 +41,7 @@ fusion:
   require_owlvit_for_holding: true
   holding_min_score: 0.38
   empty_min_score: 0.32
-  require_bbox_for_holding: true
+  require_bbox_for_holding: false
   min_sharpness: 25.0
   pocket_override_min_score: 0.55
 

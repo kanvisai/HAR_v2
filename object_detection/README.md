@@ -16,11 +16,13 @@ Zero-shot judge (default **VLM** Qwen2-VL; optional OWLv2):
 ../har/.venv/bin/pip install torch transformers accelerate Pillow qwen-vl-utils
 ```
 
-On RTX 5090, set in `configs/default.yaml`:
+Default pipeline (**dual-hand strip**): pose wrists → 160×160 patches → 320×160 strip → **one VLM call** per frame (optional 3-frame temporal). Model: `Qwen/Qwen2.5-VL-7B-Instruct` on 5090.
 
-`judges.vlm.model_id: Qwen/Qwen2.5-VL-7B-Instruct`
+Tune `configs/default.yaml`: `patch_px`, `palm_offset` (0.22 ≈ 22% elbow→wrist), `temporal_frames` (3), `video_sample_fps` (6).
 
-**Note:** VLM is slower than OWL (~1–3 s per hand); first run downloads weights from Hugging Face.
+Pose comes from `poses_full.npy` (Kanvis/Triton), not YOLO11 per frame — same wrist logic as YOLO COCO 9/10.
+
+**Note:** ~15–40 s per frame with 7B in transformers (faster with vLLM later); first run downloads weights.
 
 ## Honest scope vs Claude plan
 

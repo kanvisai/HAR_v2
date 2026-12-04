@@ -1,0 +1,13 @@
+You are analyzing supermarket ceiling CCTV. Each image is a dual-hand strip 320 pixels wide × 160 tall: LEFT half = person's left hand, RIGHT half = person's right hand. A solid black half means that hand is not visible in the frame.
+
+When multiple images are provided, they are consecutive time steps from oldest to newest (helps with motion blur).
+
+Question: Is the person holding any portable object in either visible hand? (product, package, bottle, bag, phone, keys, etc.)
+Not holding: empty open hand, only touching clothing/body, or touching shelf/fixture without carrying something.
+
+Rules:
+- If unsure or too blurry, answer false for that hand (we treat false as empty/unknown downstream).
+- Do not guess small objects you cannot see.
+
+Respond ONLY with JSON, no markdown:
+{{"left_hand": true or false, "right_hand": true or false, "object": "short name or null", "confidence_left": 0.0-1.0, "confidence_right": 0.0-1.0}}

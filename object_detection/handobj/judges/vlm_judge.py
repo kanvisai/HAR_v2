@@ -40,6 +40,173 @@ def available() -> bool:
         return False
 
 
+def _dual_prompt_text(cfg: dict) -> str:
+    rel = cfg.get("dual_prompt_path") or cfg.get("prompt_path")
+    root = Path(__file__).resolve().parents[2]
+    if rel:
+        p = Path(rel)
+        if not p.is_file():
+            p = root / rel
+        if p.is_file() and "dual" in p.name:
+            return p.read_text(encoding="utf-8")
+        if p.is_file() and cfg.get("dual_hands"):
+            dual_p = root / "configs/prompts/vlm_dual_hand_v1.txt"
+            if dual_p.is_file():
+                return dual_p.read_text(encoding="utf-8")
+    dual_p = root / "configs/prompts/vlm_dual_hand_v1.txt"
+    if dual_p.is_file():
+        return dual_p.read_text(encoding="utf-8")
+    return (
+        'Reply JSON only: {"left_hand":bool,"right_hand":bool,"object":null,'
+        '"confidence_left":0-1,"confidence_right":0-1}'
+    )
+
+
+def _vlm_generate(model, processor, images: list, prompt: str, cfg: dict) -> str:
+    import torch
+
+    messages = [
+        {
+            "role": "user",
+            "content": [{"type": "image", "image": im} for im in images]
+            + [{"type": "text", "text": prompt}],
+        }
+    ]
+    text = processor.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True
+    )
+    inputs = processor(
+        text=[text],
+        images=images,
+        padding=True,
+        return_tensors="pt",
+    )
+    dev = next(model.parameters()).device
+    inputs = inputs.to(dev)
+    max_new = int(cfg.get("max_new_tokens", 180))
+    with torch.no_grad():
+        out_ids = model.generate(**inputs, max_new_tokens=max_new, do_sample=False)
+    trimmed = [out_ids[len(inp) :] for inp, out_ids in zip(inputs.input_ids, out_ids)]
+    return processor.batch_decode(
+        trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
+    )[0]
+
+
+def _as_bool(val) -> bool | None:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    s = str(val).strip().lower()
+    if s in ("true", "yes", "1"):
+        return True
+    if s in ("false", "no", "0"):
+        return False
+    return None
+
+
+def _hand_from_dual(
+    holding: bool | None,
+    conf: float,
+    *,
+    side: str,
+    visible: bool,
+    cfg: dict,
+    extra: dict,
+) -> JudgeResult:
+    if not visible:
+        return JudgeResult(
+            "vlm",
+            "unknown",
+            0.0,
+            extra={**extra, "reason": "hand_not_visible", "side": side},
+        )
+    if holding is None:
+        return JudgeResult("vlm", "unknown", conf, extra={**extra, "side": side})
+    min_conf = float(cfg.get("min_confidence", 0.55))
+    conf = float(np.clip(conf, 0.0, 1.0))
+    if holding:
+        if conf < min_conf:
+            return JudgeResult(
+                "vlm",
+                "unknown",
+                conf,
+                extra={**extra, "reason": "low_conf", "side": side},
+            )
+        return JudgeResult(
+            "vlm",
+            "holding",
+            conf,
+            None,
+            extra={**extra, "side": side, "dual_hands": True},
+        )
+    if conf >= min_conf * 0.75:
+        return JudgeResult(
+            "vlm",
+            "empty",
+            conf,
+            extra={**extra, "side": side, "dual_hands": True},
+        )
+    return JudgeResult("vlm", "unknown", conf, extra={**extra, "side": side})
+
+
+def run_vlm_dual_hands(
+    strips_bgr: list[np.ndarray],
+    *,
+    left_visible: bool,
+    right_visible: bool,
+    cfg: dict,
+) -> tuple[JudgeResult | None, JudgeResult | None]:
+    """One VLM call for 320×160 strip(s), optional temporal sequence."""
+    if not cfg.get("enabled", True):
+        u = JudgeResult("vlm", "unknown", 0.0, extra={"disabled": True})
+        return u, u
+    if not available():
+        u = JudgeResult("vlm", "unknown", 0.0, extra={"reason": "no_torch_transformers"})
+        return u, u
+    if not left_visible and not right_visible:
+        return None, None
+    try:
+        from PIL import Image
+
+        model_id = str(cfg.get("model_id", "Qwen/Qwen2.5-VL-7B-Instruct"))
+        model, processor = _load_model(model_id)
+        images = [
+            Image.fromarray(cv2.cvtColor(s, cv2.COLOR_BGR2RGB)) for s in strips_bgr
+        ]
+        prompt = _dual_prompt_text(cfg)
+        if len(images) > 1:
+            prompt = (
+                f"You receive {len(images)} dual-hand strips (oldest to newest).\n\n"
+                + prompt
+            )
+        reply = _vlm_generate(model, processor, images, prompt, cfg)
+        data = _parse_json_blob(reply)
+        extra = {
+            "model_id": model_id,
+            "raw_reply": reply[:500],
+            "object": data.get("object"),
+            "dual_hands": True,
+            "n_temporal": len(images),
+        }
+        l_hold = _as_bool(data.get("left_hand"))
+        r_hold = _as_bool(data.get("right_hand"))
+        l_conf = float(data.get("confidence_left") or data.get("confidence") or 0.7)
+        r_conf = float(data.get("confidence_right") or data.get("confidence") or 0.7)
+        left = _hand_from_dual(
+            l_hold, l_conf, side="left", visible=left_visible, cfg=cfg, extra=extra
+        )
+        right = _hand_from_dual(
+            r_hold, r_conf, side="right", visible=right_visible, cfg=cfg, extra=extra
+        )
+        return left, right
+    except Exception as exc:  # pragma: no cover
+        u = JudgeResult("vlm", "unknown", 0.0, extra={"error": str(exc)[:240]})
+        return u, u
+
+
 def _load_model(model_id: str):
     global _CACHE
     if _CACHE is not None and _CACHE[0] == model_id:

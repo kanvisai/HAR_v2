@@ -26,8 +26,13 @@ _DEFAULT: dict = {
         },
         "vlm": {
             "enabled": True,
-            "model_id": "Qwen/Qwen2-VL-2B-Instruct",
+            "dual_hands": True,
+            "patch_px": 160,
+            "palm_offset": 0.22,
+            "temporal_frames": 3,
+            "model_id": "Qwen/Qwen2.5-VL-7B-Instruct",
             "min_confidence": 0.55,
+            "require_bbox_for_holding": False,
         },
     },
     "fusion": {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -11,7 +12,8 @@ import numpy as np
 from handobj.config import load_config
 from handobj.fusion.fuse import FusedHandFrame, fuse_hand_frame
 from handobj.geometry.body_zones import wrist_in_pocket
-from handobj.geometry.hand_roi import context_crop, hand_roi
+from handobj.geometry.dual_hand_strip import build_dual_hand_strip
+from handobj.geometry.hand_roi import hand_roi
 from handobj.io.session_loader import FrameItem, SessionClip
 from handobj.io.video_frames import VideoFrameReader
 from handobj.judges import heuristic_judge, owlvit_judge, vlm_judge
@@ -96,6 +98,18 @@ def analyze_session(
 
     analyzed: list[AnalyzedFrame] = []
     n = len(clip.frames)
+    temporal_n = max(1, int(v_cfg.get("temporal_frames", 1)))
+    strip_history: deque = deque(maxlen=temporal_n)
+    vlm_dual = bool(v_cfg.get("dual_hands", True))
+    roi_vlm = dict(roi_cfg)
+    if v_cfg.get("palm_offset") is not None:
+        roi_vlm["palm_offset"] = float(v_cfg["palm_offset"])
+    fuse_vlm = dict(fuse_cfg)
+    if vlm_dual and v_cfg.get("require_bbox_for_holding") is False:
+        fuse_vlm["require_bbox_for_holding"] = False
+    elif vlm_dual:
+        fuse_vlm.setdefault("require_bbox_for_holding", False)
+
     frame_reader = VideoFrameReader()
     try:
         for i, fr in enumerate(clip.frames):
@@ -109,8 +123,14 @@ def analyze_session(
             kpts = fr.kpts
             left_pocket = bool(wrist_in_pocket(kpts, "left")) if kpts is not None else False
             right_pocket = bool(wrist_in_pocket(kpts, "right")) if kpts is not None else False
-            l_roi = hand_roi(kpts, "left", w_img, h_img, roi_cfg, fr.person_bbox)
-            r_roi = hand_roi(kpts, "right", w_img, h_img, roi_cfg, fr.person_bbox)
+            strip_cfg = {**roi_vlm, **v_cfg}
+            if vlm_dual and v_cfg.get("enabled", True):
+                strip, l_roi, r_roi = build_dual_hand_strip(
+                    bgr, kpts, fr.person_bbox, strip_cfg
+                )
+            else:
+                l_roi = hand_roi(kpts, "left", w_img, h_img, roi_cfg, fr.person_bbox)
+                r_roi = hand_roi(kpts, "right", w_img, h_img, roi_cfg, fr.person_bbox)
             af = AnalyzedFrame(
                 frame=fr,
                 left_roi=l_roi,
@@ -120,6 +140,16 @@ def analyze_session(
                 left_pocket=left_pocket,
                 right_pocket=right_pocket,
             )
+            vlm_left = vlm_right = None
+            if vlm_dual and v_cfg.get("enabled", True):
+                strip_history.append(strip)
+                strips = list(strip_history)
+                vlm_left, vlm_right = vlm_judge.run_vlm_dual_hands(
+                    strips,
+                    left_visible=l_roi is not None,
+                    right_visible=r_roi is not None,
+                    cfg=strip_cfg,
+                )
             for side, roi in (("left", l_roi), ("right", r_roi)):
                 sharp = af.sharp_left if side == "left" else af.sharp_right
                 in_pocket = bool(left_pocket if side == "left" else right_pocket)
@@ -144,18 +174,23 @@ def analyze_session(
                         owlvit_judge.run_owlvit(bgr, roi, cfg={**o_cfg, **roi_cfg})
                     )
                 if v_cfg.get("enabled", True):
-                    judges.append(
-                        vlm_judge.run_vlm(
-                            bgr,
-                            roi,
-                            side=side,
-                            person_bbox=fr.person_bbox,
-                            cfg={**v_cfg, **roi_cfg},
+                    if vlm_dual:
+                        jr = vlm_left if side == "left" else vlm_right
+                        if jr is not None:
+                            judges.append(jr)
+                    else:
+                        judges.append(
+                            vlm_judge.run_vlm(
+                                bgr,
+                                roi,
+                                side=side,
+                                person_bbox=fr.person_bbox,
+                                cfg={**v_cfg, **roi_cfg},
+                            )
                         )
-                    )
                 fused = fuse_hand_frame(
                     judges,
-                    cfg=fuse_cfg,
+                    cfg=fuse_vlm,
                     wrist_in_pocket=in_pocket,
                     hand_visible=True,
                     sharpness=sharp,
