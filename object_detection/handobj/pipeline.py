@@ -13,6 +13,7 @@ from handobj.fusion.fuse import FusedHandFrame, fuse_hand_frame
 from handobj.geometry.body_zones import wrist_in_pocket
 from handobj.geometry.hand_roi import context_crop, hand_roi
 from handobj.io.session_loader import FrameItem, SessionClip
+from handobj.io.video_frames import VideoFrameReader
 from handobj.judges import heuristic_judge, owlvit_judge
 from handobj.quality.sharpness import laplacian_variance
 from handobj.events.infer_events import infer_session_events
@@ -91,60 +92,64 @@ def analyze_session(
 
     analyzed: list[AnalyzedFrame] = []
     n = len(clip.frames)
-    for i, fr in enumerate(clip.frames):
-        if progress and i % 2 == 0:
-            progress(i, n)
-        bgr = cv2.imread(str(fr.image_path))
-        if bgr is None:
-            analyzed.append(AnalyzedFrame(frame=fr))
-            continue
-        h_img, w_img = bgr.shape[:2]
-        kpts = fr.kpts
-        left_pocket = bool(wrist_in_pocket(kpts, "left")) if kpts is not None else False
-        right_pocket = bool(wrist_in_pocket(kpts, "right")) if kpts is not None else False
-        l_roi = hand_roi(kpts, "left", w_img, h_img, roi_cfg, fr.person_bbox)
-        r_roi = hand_roi(kpts, "right", w_img, h_img, roi_cfg, fr.person_bbox)
-        af = AnalyzedFrame(
-            frame=fr,
-            left_roi=l_roi,
-            right_roi=r_roi,
-            sharp_left=laplacian_variance(bgr, l_roi),
-            sharp_right=laplacian_variance(bgr, r_roi),
-            left_pocket=left_pocket,
-            right_pocket=right_pocket,
-        )
-        for side, roi in (("left", l_roi), ("right", r_roi)):
-            sharp = af.sharp_left if side == "left" else af.sharp_right
-            in_pocket = bool(left_pocket if side == "left" else right_pocket)
-            if roi is None:
-                setattr(
-                    af,
-                    side,
-                    FusedHandFrame(
-                        "unknown",
-                        0.0,
-                        None,
-                        {},
-                        reason="hand_not_visible",
-                    ),
-                )
+    frame_reader = VideoFrameReader()
+    try:
+        for i, fr in enumerate(clip.frames):
+            if progress and i % 2 == 0:
+                progress(i, n)
+            bgr = frame_reader.read(fr.image_path, fr.pose_index)
+            if bgr is None:
+                analyzed.append(AnalyzedFrame(frame=fr))
                 continue
-            judges = []
-            if h_cfg.get("enabled", False):
-                judges.append(heuristic_judge.run_heuristic(bgr, roi, cfg=h_cfg))
-            if o_cfg.get("enabled", True):
-                judges.append(
-                    owlvit_judge.run_owlvit(bgr, roi, cfg={**o_cfg, **roi_cfg})
-                )
-            fused = fuse_hand_frame(
-                judges,
-                cfg=fuse_cfg,
-                wrist_in_pocket=in_pocket,
-                hand_visible=True,
-                sharpness=sharp,
+            h_img, w_img = bgr.shape[:2]
+            kpts = fr.kpts
+            left_pocket = bool(wrist_in_pocket(kpts, "left")) if kpts is not None else False
+            right_pocket = bool(wrist_in_pocket(kpts, "right")) if kpts is not None else False
+            l_roi = hand_roi(kpts, "left", w_img, h_img, roi_cfg, fr.person_bbox)
+            r_roi = hand_roi(kpts, "right", w_img, h_img, roi_cfg, fr.person_bbox)
+            af = AnalyzedFrame(
+                frame=fr,
+                left_roi=l_roi,
+                right_roi=r_roi,
+                sharp_left=laplacian_variance(bgr, l_roi),
+                sharp_right=laplacian_variance(bgr, r_roi),
+                left_pocket=left_pocket,
+                right_pocket=right_pocket,
             )
-            setattr(af, side, fused)
-        analyzed.append(af)
+            for side, roi in (("left", l_roi), ("right", r_roi)):
+                sharp = af.sharp_left if side == "left" else af.sharp_right
+                in_pocket = bool(left_pocket if side == "left" else right_pocket)
+                if roi is None:
+                    setattr(
+                        af,
+                        side,
+                        FusedHandFrame(
+                            "unknown",
+                            0.0,
+                            None,
+                            {},
+                            reason="hand_not_visible",
+                        ),
+                    )
+                    continue
+                judges = []
+                if h_cfg.get("enabled", False):
+                    judges.append(heuristic_judge.run_heuristic(bgr, roi, cfg=h_cfg))
+                if o_cfg.get("enabled", True):
+                    judges.append(
+                        owlvit_judge.run_owlvit(bgr, roi, cfg={**o_cfg, **roi_cfg})
+                    )
+                fused = fuse_hand_frame(
+                    judges,
+                    cfg=fuse_cfg,
+                    wrist_in_pocket=in_pocket,
+                    hand_visible=True,
+                    sharpness=sharp,
+                )
+                setattr(af, side, fused)
+            analyzed.append(af)
+    finally:
+        frame_reader.close()
     if progress:
         progress(n, n)
     timeline = SessionAnalysis(clip=clip, frames=analyzed).timeline_dict()

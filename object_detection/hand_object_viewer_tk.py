@@ -29,6 +29,7 @@ from handobj.config import load_config
 from handobj.io.session_loader import load_session, load_video_clip
 from handobj.judges import owlvit_judge
 from handobj.pipeline import SessionAnalysis, analyze_session, export_json
+from handobj.io.video_frames import VideoFrameReader
 from handobj.viz.overlay import OverlayDrawOptions, draw_analyzed_frame
 from handobj.viz.summary import frame_headline, hand_verdict_line
 
@@ -46,6 +47,7 @@ class HandObjectViewer:
         self._playing = False
         self._after: str | None = None
         self._photo: ImageTk.PhotoImage | None = None
+        self._frame_reader = VideoFrameReader()
         self._cfg = load_config()
         owlvit_cfg_on = bool(
             (self._cfg.get("judges") or {}).get("owlvit", {}).get("enabled", True)
@@ -244,14 +246,7 @@ class HandObjectViewer:
             return
         i = int(np.clip(self._index, 0, self._n() - 1))
         af = self._analysis.frames[i]
-        bgr = cv2.imread(str(af.frame.image_path))
-        if bgr is None and af.frame.image_path.suffix.lower() == ".mp4":
-            cap = cv2.VideoCapture(str(af.frame.image_path))
-            cap.set(cv2.CAP_PROP_POS_FRAMES, af.frame.pose_index)
-            ok, bgr = cap.read()
-            cap.release()
-            if not ok:
-                return
+        bgr = self._frame_reader.read(af.frame.image_path, af.frame.pose_index)
         if bgr is None:
             return
         if self._clean_video.get():
@@ -382,6 +377,7 @@ class HandObjectViewer:
 
     def _on_close(self) -> None:
         self._stop_play()
+        self._frame_reader.close()
         self.master.destroy()
 
 
