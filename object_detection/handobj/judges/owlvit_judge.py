@@ -1,4 +1,4 @@
-"""OWL-ViT zero-shot object queries on hand crop (optional)."""
+"""Zero-shot object queries on hand crop: OWLv2 (default) or legacy OWL-ViT."""
 from __future__ import annotations
 
 from typing import Any
@@ -9,28 +9,47 @@ import numpy as np
 from handobj.geometry.hand_roi import map_box_to_full
 from handobj.judges.base import JudgeResult
 
-_model = None
-_processor = None
+# (model_id, model, processor)
+_cache: tuple[str, Any, Any] | None = None
 
 
-def _lazy_load(model_id: str):
-    global _model, _processor
-    if _model is not None:
-        return _model, _processor
+def _backend_for(model_id: str, cfg: dict) -> str:
+    explicit = str(cfg.get("backend") or "").lower()
+    if explicit in ("owlv2", "owlvit", "owl-vit"):
+        return "owlv2" if explicit == "owlv2" else "owlvit"
+    mid = model_id.lower()
+    if "owlv2" in mid or "owl-v2" in mid:
+        return "owlv2"
+    return "owlvit"
+
+
+def _lazy_load(model_id: str, backend: str):
+    global _cache
+    key = f"{backend}:{model_id}"
+    if _cache is not None and _cache[0] == key:
+        return _cache[1], _cache[2]
     import torch
-    from transformers import OwlViTForObjectDetection, OwlViTProcessor
 
-    _processor = OwlViTProcessor.from_pretrained(model_id)
-    _model = OwlViTForObjectDetection.from_pretrained(model_id)
+    if backend == "owlv2":
+        from transformers import Owlv2ForObjectDetection, Owlv2Processor
+
+        processor = Owlv2Processor.from_pretrained(model_id)
+        model = Owlv2ForObjectDetection.from_pretrained(model_id)
+    else:
+        from transformers import OwlViTForObjectDetection, OwlViTProcessor
+
+        processor = OwlViTProcessor.from_pretrained(model_id)
+        model = OwlViTForObjectDetection.from_pretrained(model_id)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    _model = _model.to(dev).eval()
-    return _model, _processor
+    model = model.to(dev).eval()
+    _cache = (key, model, processor)
+    return model, processor
 
 
 def available() -> bool:
     try:
         import torch  # noqa: F401
-        from transformers import OwlViTForObjectDetection  # noqa: F401
+        from transformers import Owlv2ForObjectDetection, OwlViTForObjectDetection  # noqa: F401
 
         return True
     except ImportError:
@@ -51,9 +70,15 @@ def run_owlvit(
         import torch
         from PIL import Image
 
-        model_id = str(cfg.get("model_id", "google/owlvit-base-patch32"))
-        model, processor = _lazy_load(model_id)
-        queries = list(cfg.get("queries") or ["a product in hand", "an empty hand"])
+        model_id = str(
+            cfg.get("model_id", "google/owlv2-base-patch16-ensemble")
+        )
+        backend = _backend_for(model_id, cfg)
+        model, processor = _lazy_load(model_id, backend)
+        queries = list(
+            cfg.get("queries")
+            or ["a product in hand", "a bottle or package held in hand", "an empty hand"]
+        )
         thresh = float(cfg.get("score_thresh", 0.12))
         x0, y0, x1, y1 = hand_roi
         scale = int(cfg.get("upscale", 3))
@@ -98,16 +123,31 @@ def run_owlvit(
                 bx = (boxes[i] / max(scale, 1)).tolist()
                 best_box = map_box_to_full(tuple(bx), hand_roi)
         best_empty = max([float(scores[i]) for i in empty_idx], default=0.0)
+        extra = {
+            "queries": queries,
+            "model_id": model_id,
+            "backend": backend,
+        }
         if best_hold >= thresh and best_hold > best_empty and best_box is not None:
             return JudgeResult(
                 "owlvit",
                 "holding",
                 best_hold,
                 best_box,
-                extra={"queries": queries, "empty_score": best_empty},
+                extra={**extra, "empty_score": best_empty},
             )
         if best_empty >= thresh and best_empty > best_hold:
-            return JudgeResult("owlvit", "empty", best_empty, extra={"holding_score": best_hold})
-        return JudgeResult("owlvit", "unknown", max(best_hold, best_empty))
+            return JudgeResult(
+                "owlvit",
+                "empty",
+                best_empty,
+                extra={**extra, "holding_score": best_hold},
+            )
+        return JudgeResult(
+            "owlvit",
+            "unknown",
+            max(best_hold, best_empty),
+            extra=extra,
+        )
     except Exception as exc:  # pragma: no cover
         return JudgeResult("owlvit", "unknown", 0.0, extra={"error": str(exc)[:200]})

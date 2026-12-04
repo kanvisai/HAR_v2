@@ -20,7 +20,8 @@ judges:
     enabled: false
   owlvit:
     enabled: true
-    model_id: google/owlvit-base-patch32
+    # backend: owlv2  # optional; inferred from model_id
+    model_id: google/owlv2-base-patch16-ensemble
     queries:
       - "a product in hand"
       - "a bottle or package held in hand"

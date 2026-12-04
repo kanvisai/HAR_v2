@@ -10,8 +10,8 @@ _REASON_ES: dict[str, str] = {
     "holding_below_threshold": "Señal débil — no se afirma objeto",
     "holding_score_without_bbox": "Sin caja de objeto fiable — no se afirma",
     "insufficient_evidence": "Sin prueba suficiente",
-    "owlvit_holding_strict": "OWL-ViT con umbral alto",
-    "owlvit_empty_strict": "OWL-ViT: mano vacía (umbral alto)",
+    "owlvit_holding_strict": "OWL con umbral alto",
+    "owlvit_empty_strict": "OWL: mano vacía (umbral alto)",
 }
 
 

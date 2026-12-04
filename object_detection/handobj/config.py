@@ -18,7 +18,11 @@ _DEFAULT: dict = {
     },
     "judges": {
         "heuristic": {"enabled": True, "holding_edge_thresh": 0.042},
-        "owlvit": {"enabled": True, "model_id": "google/owlvit-base-patch32", "score_thresh": 0.12},
+        "owlvit": {
+            "enabled": True,
+            "model_id": "google/owlv2-base-patch16-ensemble",
+            "score_thresh": 0.12,
+        },
     },
     "fusion": {
         "strict": True,

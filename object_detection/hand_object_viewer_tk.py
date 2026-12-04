@@ -58,7 +58,7 @@ class HandObjectViewer:
         self._clean_video.trace_add("write", lambda *_: self.draw())
         self._strict_info = (
             "Restrictivo: sin mano visible → no evaluable. "
-            "Objeto solo OWL-ViT alto + bbox. Bolsillo/borroso → sin afirmar."
+            "Objeto solo OWLv2/OWL alto + bbox. Bolsillo/borroso → sin afirmar."
         )
         self.status_var = tk.StringVar(value="Open a Kanvis session folder or mp4.")
 
@@ -80,9 +80,9 @@ class HandObjectViewer:
         ttk.Button(top, text="Open mp4…", command=self.open_video).pack(side=tk.LEFT, padx=4)
         ttk.Button(top, text="Play/Pause", command=self.toggle_play).pack(side=tk.LEFT, padx=4)
         owlvit_label = (
-            "OWL-ViT (activo por defecto)"
+            "OWLv2 (activo por defecto)"
             if self._owlvit_deps_ok
-            else "OWL-ViT (falta: pip install transformers)"
+            else "OWLv2 (falta: pip install transformers)"
         )
         self._owlvit_cb = ttk.Checkbutton(
             top,
@@ -227,7 +227,7 @@ class HandObjectViewer:
         owlvit_on = self._owlvit_effective()
         self.status_var.set(
             f"{analysis.clip.session_id} · {n} frames ({chunks_txt}) · "
-            f"OWL-ViT={'on' if owlvit_on else 'off'} · {export_note}"
+            f"OWLv2={'on' if owlvit_on else 'off'} · {export_note}"
         )
         self.draw()
 

@@ -10,7 +10,7 @@ cd object_detection
 ../har/.venv/bin/python3 hand_object_viewer_tk.py
 ```
 
-Optional OWL-ViT (install in venv):
+Optional OWLv2 / OWL-ViT judge (install in venv):
 
 ```bash
 ../har/.venv/bin/pip install torch transformers Pillow
@@ -28,7 +28,7 @@ Optional OWL-ViT (install in venv):
 | Hand ROI + person context bbox | Yes |
 | Sharpness (Laplacian) | Yes |
 | Judge: heuristic (edges) | Yes |
-| Judge: OWL-ViT zero-shot | Optional |
+| Judge: OWLv2 zero-shot (default; OWL-ViT v1 via `model_id`) | Optional |
 | Fusion + simple events | Yes |
 | Tk viewer (play / slider / JSON) | Yes |
 | Hands23 / VLM / SAM3 / full eval | Not yet |
