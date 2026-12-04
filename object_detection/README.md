@@ -10,11 +10,17 @@ cd object_detection
 ../har/.venv/bin/python3 hand_object_viewer_tk.py
 ```
 
-Optional OWLv2 / OWL-ViT judge (install in venv):
+Zero-shot judge (default **VLM** Qwen2-VL; optional OWLv2):
 
 ```bash
-../har/.venv/bin/pip install torch transformers Pillow
+../har/.venv/bin/pip install torch transformers accelerate Pillow qwen-vl-utils
 ```
+
+On RTX 5090, set in `configs/default.yaml`:
+
+`judges.vlm.model_id: Qwen/Qwen2.5-VL-7B-Instruct`
+
+**Note:** VLM is slower than OWL (~1–3 s per hand); first run downloads weights from Hugging Face.
 
 ## Honest scope vs Claude plan
 

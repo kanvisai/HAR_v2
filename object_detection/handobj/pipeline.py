@@ -14,7 +14,7 @@ from handobj.geometry.body_zones import wrist_in_pocket
 from handobj.geometry.hand_roi import context_crop, hand_roi
 from handobj.io.session_loader import FrameItem, SessionClip
 from handobj.io.video_frames import VideoFrameReader
-from handobj.judges import heuristic_judge, owlvit_judge
+from handobj.judges import heuristic_judge, owlvit_judge, vlm_judge
 from handobj.quality.sharpness import laplacian_variance
 from handobj.events.infer_events import infer_session_events
 
@@ -80,13 +80,17 @@ def analyze_session(
     config: dict | None = None,
     progress: Callable[[int, int], None] | None = None,
     use_owlvit: bool | None = None,
+    use_vlm: bool | None = None,
 ) -> SessionAnalysis:
     cfg = config or load_config()
     roi_cfg = cfg.get("hand_roi") or {}
     h_cfg = (cfg.get("judges") or {}).get("heuristic") or {}
     o_cfg = (cfg.get("judges") or {}).get("owlvit") or {}
+    v_cfg = (cfg.get("judges") or {}).get("vlm") or {}
     if use_owlvit is not None:
         o_cfg = {**o_cfg, "enabled": use_owlvit}
+    if use_vlm is not None:
+        v_cfg = {**v_cfg, "enabled": use_vlm}
     fuse_cfg = cfg.get("fusion") or {}
     ev_cfg = cfg.get("events") or {}
 
@@ -135,9 +139,19 @@ def analyze_session(
                 judges = []
                 if h_cfg.get("enabled", False):
                     judges.append(heuristic_judge.run_heuristic(bgr, roi, cfg=h_cfg))
-                if o_cfg.get("enabled", True):
+                if o_cfg.get("enabled", False):
                     judges.append(
                         owlvit_judge.run_owlvit(bgr, roi, cfg={**o_cfg, **roi_cfg})
+                    )
+                if v_cfg.get("enabled", True):
+                    judges.append(
+                        vlm_judge.run_vlm(
+                            bgr,
+                            roi,
+                            side=side,
+                            person_bbox=fr.person_bbox,
+                            cfg={**v_cfg, **roi_cfg},
+                        )
                     )
                 fused = fuse_hand_frame(
                     judges,

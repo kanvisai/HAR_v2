@@ -5,6 +5,14 @@ from dataclasses import dataclass
 from handobj.judges.base import JudgeResult
 
 
+def _primary_zero_shot(by_name: dict, cfg: dict) -> JudgeResult | None:
+    pref = str(cfg.get("zero_shot_judge", "vlm")).lower()
+    vlm, owl = by_name.get("vlm"), by_name.get("owlvit")
+    if pref == "owlvit":
+        return owl or vlm
+    return vlm or owl
+
+
 @dataclass
 class FusedHandFrame:
     label: str  # holding | empty | unknown
@@ -25,11 +33,11 @@ def fuse_hand_frame(
     """
     Very restrictive fusion (user policy):
     - Hand not visible → never holding, never “confident empty”; unknown only.
-    - Holding only from OWL-ViT with high score (+ bbox if configured).
-  - Pocket / blur → unknown (no object claim).
+    - Holding only from VLM/OWL zero-shot with high score (+ bbox if configured).
+    - Pocket / blur → unknown (no object claim).
     """
     by_name = {r.judge: r for r in results}
-    o = by_name.get("owlvit")
+    o = _primary_zero_shot(by_name, cfg)
 
     if not hand_visible:
         return FusedHandFrame(
@@ -94,7 +102,7 @@ def fuse_hand_frame(
             o.score,
             o.obj_bbox_xyxy,
             by_name,
-            reason="owlvit_holding_strict",
+            reason="zero_shot_holding_strict",
         )
 
     if (
@@ -117,7 +125,7 @@ def fuse_hand_frame(
             o.score,
             None,
             by_name,
-            reason="owlvit_empty_strict",
+            reason="zero_shot_empty_strict",
         )
 
     if not strict:

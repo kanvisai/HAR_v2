@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
 
 from handobj.config import load_config
 from handobj.io.session_loader import load_session, load_video_clip
-from handobj.judges import owlvit_judge
+from handobj.judges import owlvit_judge, vlm_judge
 from handobj.pipeline import SessionAnalysis, analyze_session, export_json
 from handobj.io.video_frames import VideoFrameReader
 from handobj.viz.overlay import OverlayDrawOptions, draw_analyzed_frame
@@ -49,16 +49,18 @@ class HandObjectViewer:
         self._photo: ImageTk.PhotoImage | None = None
         self._frame_reader = VideoFrameReader()
         self._cfg = load_config()
-        owlvit_cfg_on = bool(
-            (self._cfg.get("judges") or {}).get("owlvit", {}).get("enabled", True)
-        )
+        judges_cfg = self._cfg.get("judges") or {}
+        vlm_cfg_on = bool(judges_cfg.get("vlm", {}).get("enabled", True))
+        owlvit_cfg_on = bool(judges_cfg.get("owlvit", {}).get("enabled", False))
+        self._use_vlm = tk.BooleanVar(value=vlm_cfg_on)
         self._use_owlvit = tk.BooleanVar(value=owlvit_cfg_on)
+        self._vlm_deps_ok = vlm_judge.available()
         self._owlvit_deps_ok = owlvit_judge.available()
         self._clean_video = tk.BooleanVar(value=False)
         self._clean_video.trace_add("write", lambda *_: self.draw())
         self._strict_info = (
             "Restrictivo: sin mano visible → no evaluable. "
-            "Objeto solo OWLv2/OWL alto + bbox. Bolsillo/borroso → sin afirmar."
+            "Objeto solo VLM/OWL alto + bbox. Bolsillo/borroso → sin afirmar."
         )
         self.status_var = tk.StringVar(value="Open a Kanvis session folder or mp4.")
         self.frame_pos_var = tk.StringVar(value="—")
@@ -88,17 +90,22 @@ class HandObjectViewer:
             side=tk.LEFT, padx=2
         )
         ttk.Button(top, text="Play/Pause", command=self.toggle_play).pack(side=tk.LEFT, padx=4)
-        owlvit_label = (
-            "OWLv2 (activo por defecto)"
-            if self._owlvit_deps_ok
-            else "OWLv2 (falta: pip install transformers)"
+        vlm_label = (
+            "VLM (Qwen, por defecto)"
+            if self._vlm_deps_ok
+            else "VLM (falta: torch+transformers+accelerate)"
         )
+        self._vlm_cb = ttk.Checkbutton(top, text=vlm_label, variable=self._use_vlm)
+        self._vlm_cb.pack(side=tk.LEFT, padx=6)
+        if not self._vlm_deps_ok:
+            self._vlm_cb.state(("disabled",))
+            self._use_vlm.set(False)
         self._owlvit_cb = ttk.Checkbutton(
             top,
-            text=owlvit_label,
+            text="OWLv2 (opcional)",
             variable=self._use_owlvit,
         )
-        self._owlvit_cb.pack(side=tk.LEFT, padx=8)
+        self._owlvit_cb.pack(side=tk.LEFT, padx=4)
         if not self._owlvit_deps_ok:
             self._owlvit_cb.state(("disabled",))
             self._use_owlvit.set(False)
@@ -209,6 +216,7 @@ class HandObjectViewer:
                     clip,
                     config=self._cfg,
                     use_owlvit=self._owlvit_effective(),
+                    use_vlm=self._vlm_effective(),
                     progress=lambda i, n: self.master.after(
                         0,
                         lambda: self.status_var.set(f"Analyzing {i}/{n}…"),
@@ -231,7 +239,10 @@ class HandObjectViewer:
                 video_sample_fps=self._video_sample_fps(),
             )
             analysis = analyze_session(
-                clip, config=self._cfg, use_owlvit=self._owlvit_effective()
+                clip,
+                config=self._cfg,
+                use_owlvit=self._owlvit_effective(),
+                use_vlm=self._vlm_effective(),
             )
             self._on_loaded(analysis)
         except Exception as exc:
@@ -253,10 +264,10 @@ class HandObjectViewer:
 
         by_chunk = Counter(af.frame.chunk_id for af in analysis.frames)
         chunks_txt = " ".join(f"{k}:{v}" for k, v in sorted(by_chunk.items()))
-        owlvit_on = self._owlvit_effective()
         self.status_var.set(
             f"{analysis.clip.session_id} · {n} frames ({chunks_txt}) · "
-            f"OWLv2={'on' if owlvit_on else 'off'} · {export_note}"
+            f"VLM={'on' if self._vlm_effective() else 'off'} "
+            f"OWL={'on' if self._owlvit_effective() else 'off'} · {export_note}"
         )
         self.draw()
 
@@ -271,11 +282,18 @@ class HandObjectViewer:
             return 3.0
         return v if v > 0 else None
 
+    def _vlm_effective(self) -> bool:
+        return bool(
+            self._use_vlm.get()
+            and self._vlm_deps_ok
+            and (self._cfg.get("judges") or {}).get("vlm", {}).get("enabled", True)
+        )
+
     def _owlvit_effective(self) -> bool:
         return bool(
             self._use_owlvit.get()
             and self._owlvit_deps_ok
-            and (self._cfg.get("judges") or {}).get("owlvit", {}).get("enabled", True)
+            and (self._cfg.get("judges") or {}).get("owlvit", {}).get("enabled", False)
         )
 
     def _n(self) -> int:

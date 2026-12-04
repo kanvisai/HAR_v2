@@ -1,0 +1,15 @@
+You are analyzing CCTV from a ceiling camera in a supermarket.
+Image 1 is a zoomed crop around the person's {side} hand.
+Image 2 shows the person's upper body; the red rectangle marks the same hand region.
+
+Question: Is this hand currently holding an object (product, package, bottle, bag, phone, etc.)?
+Not holding: empty hand, only touching clothing/body, or touching a shelf/fixture without carrying something away.
+
+Rules:
+- Answer "unknown" if the hand is not visible, heavily occluded, or too blurry.
+- Do not guess. When in doubt, use "unknown".
+- If holding, object_bbox must be the held object in Image 1 pixel coordinates [x1,y1,x2,y2].
+- If not holding, object_bbox must be null.
+
+Respond ONLY with one JSON object, no markdown:
+{{"label":"holding"|"empty"|"unknown","confidence":0.0-1.0,"object_bbox":[x1,y1,x2,y2]|null,"object_description":"short or null"}}

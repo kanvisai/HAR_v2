@@ -20,13 +20,19 @@ _DEFAULT: dict = {
     "judges": {
         "heuristic": {"enabled": True, "holding_edge_thresh": 0.042},
         "owlvit": {
-            "enabled": True,
+            "enabled": False,
             "model_id": "google/owlv2-base-patch16-ensemble",
             "score_thresh": 0.12,
+        },
+        "vlm": {
+            "enabled": True,
+            "model_id": "Qwen/Qwen2-VL-2B-Instruct",
+            "min_confidence": 0.55,
         },
     },
     "fusion": {
         "strict": True,
+        "zero_shot_judge": "vlm",
         "holding_min_score": 0.38,
         "empty_min_score": 0.32,
         "require_bbox_for_holding": True,

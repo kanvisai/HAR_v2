@@ -1,4 +1,4 @@
-# Restrictive hand-object policy (MVP until Hands23/VLM/SAM3 from Claude plan)
+# Restrictive hand-object policy (MVP until Hands23/SAM3 from Claude plan)
 
 loader:
   export_fps: 3.0
@@ -21,17 +21,25 @@ judges:
   heuristic:
     enabled: false
   owlvit:
-    enabled: true
-    # backend: owlv2  # optional; inferred from model_id
+    enabled: false
     model_id: google/owlv2-base-patch16-ensemble
     queries:
       - "a product in hand"
       - "a bottle or package held in hand"
       - "an empty hand"
     score_thresh: 0.25
+  vlm:
+    enabled: true
+    # En RTX 5090 puedes usar: Qwen/Qwen2.5-VL-7B-Instruct
+    model_id: Qwen/Qwen2-VL-2B-Instruct
+    prompt_path: configs/prompts/vlm_hand_v1.txt
+    min_confidence: 0.55
+    max_new_tokens: 180
+    require_bbox_for_holding: true
 
 fusion:
   strict: true
+  zero_shot_judge: vlm
   require_owlvit_for_holding: true
   holding_min_score: 0.38
   empty_min_score: 0.32
