@@ -1,0 +1,394 @@
+"""HOI-DETR (Hands23 successor) via an isolated worker process."""
+from __future__ import annotations
+
+import json
+import os
+import select
+import shutil
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from handobj.geometry.wrist_crop import WristCrop, map_box_from_square
+from handobj.judges.base import JudgeResult
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKER_SCRIPT = ROOT / "tools" / "hoi_detr_worker.py"
+_DEFAULT_CONFIG = (
+    "projects/configs/co_dino_vit/"
+    "co_dino_5scale_vit_large_coco_with_relation_only_all_losses_custom.py"
+)
+
+_lock = threading.Lock()
+_client: "_WorkerClient | None" = None
+_client_key: tuple | None = None
+
+
+def resolve_paths(cfg: dict | None = None) -> dict[str, Path | str]:
+    cfg = cfg or {}
+    repo = (
+        str(cfg.get("repo_root") or "").strip()
+        or os.environ.get("HOI_DETR_ROOT", "").strip()
+        or str(ROOT / "third_party" / "HOI-DETR")
+    )
+    python_bin = (
+        str(cfg.get("python_bin") or "").strip()
+        or os.environ.get("HOI_DETR_PYTHON", "").strip()
+    )
+    ckpt = (
+        str(cfg.get("checkpoint") or "").strip()
+        or os.environ.get("HOI_DETR_CHECKPOINT", "").strip()
+    )
+    repo_p = Path(repo).expanduser()
+    if not ckpt:
+        ckpt = str(repo_p / "checkpoints" / "epoch_5.pth")
+    ckpt_p = Path(ckpt).expanduser()
+    if not ckpt_p.is_file() and not ckpt_p.is_absolute():
+        alt = repo_p / ckpt
+        if alt.is_file():
+            ckpt_p = alt
+    config = str(cfg.get("model_config") or _DEFAULT_CONFIG)
+    device = str(cfg.get("device") or os.environ.get("HOI_DETR_DEVICE", "")).strip()
+    if not python_bin:
+        python_bin = _guess_python()
+    return {
+        "repo": repo_p,
+        "python_bin": python_bin,
+        "checkpoint": ckpt_p,
+        "model_config": config,
+        "device": device,
+        "worker": WORKER_SCRIPT,
+    }
+
+
+def _guess_python() -> str:
+    home = Path.home()
+    for candidate in (
+        home / "miniforge3/envs/codetr/bin/python",
+        home / "miniconda3/envs/codetr/bin/python",
+        home / "mambaforge/envs/codetr/bin/python",
+        home / "miniforge3/envs/hoi_detr/bin/python",
+        home / "miniconda3/envs/hoi_detr/bin/python",
+        home / "kanvis/piloto_v1/HOI-DETR/.venv/bin/python",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return ""
+
+
+def available(cfg: dict | None = None) -> bool:
+    paths = resolve_paths(cfg)
+    repo = paths["repo"]
+    ckpt = paths["checkpoint"]
+    py = paths["python_bin"]
+    worker = paths["worker"]
+    if not isinstance(repo, Path) or not (repo / "mmdet").is_dir():
+        return False
+    if not isinstance(ckpt, Path) or not ckpt.is_file():
+        return False
+    if not isinstance(worker, Path) or not worker.is_file():
+        return False
+    if py:
+        return Path(str(py)).is_file() or shutil.which(str(py)) is not None
+    return False
+
+
+def _associate_hand(
+    detections: list[dict],
+    wrist_xy: tuple[float, float],
+    side_px: int,
+    radius_frac: float,
+) -> dict | None:
+    hands = [d for d in detections if int(d.get("class_id", -1)) == 0]
+    if not hands:
+        return None
+    wx, wy = wrist_xy
+    radius = float(radius_frac) * float(side_px)
+    best = None
+    best_d = 1e18
+    for hand in hands:
+        box = hand["box"]
+        cx = 0.5 * (box[0] + box[2])
+        cy = 0.5 * (box[1] + box[3])
+        dist = float(np.hypot(cx - wx, cy - wy))
+        if dist < best_d:
+            best_d = dist
+            best = hand
+    if best is None or best_d > radius:
+        return None
+    best = dict(best)
+    best["assoc_dist"] = best_d
+    return best
+
+
+class _WorkerClient:
+    def __init__(self, paths: dict[str, Path | str], load_timeout: float) -> None:
+        py = str(paths["python_bin"])
+        cmd = [
+            py,
+            str(paths["worker"]),
+            "--repo",
+            str(paths["repo"]),
+            "--config",
+            str(paths["model_config"]),
+            "--checkpoint",
+            str(paths["checkpoint"]),
+        ]
+        device = str(paths.get("device") or "")
+        if device:
+            cmd.extend(["--device", device])
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=None,
+            text=True,
+            bufsize=1,
+        )
+        ready = self._readline(timeout=load_timeout)
+        if not ready or not ready.get("ok") or not ready.get("ready"):
+            err = ready.get("error") if isinstance(ready, dict) else "worker_not_ready"
+            self.close()
+            raise RuntimeError(str(err))
+
+    def _readline(self, timeout: float) -> dict:
+        assert self.proc.stdout is not None
+        ready, _, _ = select.select([self.proc.stdout], [], [], timeout)
+        if not ready:
+            return {"ok": False, "error": f"timeout_{timeout}s"}
+        line = self.proc.stdout.readline()
+        if not line:
+            return {"ok": False, "error": "worker_eof"}
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError as exc:
+            return {"ok": False, "error": f"bad_worker_json: {exc}: {line[:200]}"}
+
+    def infer(
+        self,
+        image_bgr: np.ndarray,
+        *,
+        score_thr: float,
+        nms_iou: float,
+        timeout: float,
+    ) -> dict[str, Any]:
+        if self.proc.poll() is not None:
+            return {"ok": False, "error": f"worker_exited_{self.proc.returncode}"}
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            if not cv2.imwrite(path, image_bgr):
+                return {"ok": False, "error": "crop_write_failed"}
+            assert self.proc.stdin is not None
+            self.proc.stdin.write(
+                json.dumps(
+                    {
+                        "cmd": "infer",
+                        "image_path": path,
+                        "score_thr": score_thr,
+                        "nms_iou": nms_iou,
+                    }
+                )
+                + "\n"
+            )
+            self.proc.stdin.flush()
+            return self._readline(timeout=timeout)
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        if self.proc.poll() is not None:
+            return
+        try:
+            if self.proc.stdin:
+                self.proc.stdin.write(json.dumps({"cmd": "shutdown"}) + "\n")
+                self.proc.stdin.flush()
+        except Exception:
+            pass
+        try:
+            self.proc.terminate()
+            self.proc.wait(timeout=8)
+        except Exception:
+            self.proc.kill()
+
+
+def _get_client(cfg: dict) -> _WorkerClient:
+    global _client, _client_key
+    paths = resolve_paths(cfg)
+    key = (
+        str(paths["python_bin"]),
+        str(paths["repo"]),
+        str(paths["checkpoint"]),
+        str(paths["device"]),
+    )
+    load_timeout = float(cfg.get("load_timeout_s", 180))
+    with _lock:
+        if _client is not None and _client_key == key:
+            return _client
+        if _client is not None:
+            _client.close()
+            _client = None
+        _client = _WorkerClient(paths, load_timeout)
+        _client_key = key
+        return _client
+
+
+def shutdown() -> None:
+    global _client, _client_key
+    with _lock:
+        if _client is not None:
+            _client.close()
+            _client = None
+            _client_key = None
+
+
+def run_hoi_detr(
+    bgr: np.ndarray,
+    crop: WristCrop | None,
+    *,
+    cfg: dict,
+) -> JudgeResult:
+    if not cfg.get("enabled", True):
+        return JudgeResult("hoi_detr", "unknown", 0.0, extra={"disabled": True})
+    if crop is None:
+        return JudgeResult("hoi_detr", "unknown", 0.0, extra={"reason": "hand_not_visible"})
+    if not available(cfg):
+        return JudgeResult(
+            "hoi_detr",
+            "unknown",
+            0.0,
+            extra={"reason": "hoi_detr_not_installed", "paths": _path_status(cfg)},
+        )
+    try:
+        client = _get_client(cfg)
+        resp = client.infer(
+            crop.image,
+            score_thr=float(cfg.get("score_thr", 0.3)),
+            nms_iou=float(cfg.get("nms_iou", 0.5)),
+            timeout=float(cfg.get("infer_timeout_s", 60)),
+        )
+    except Exception as exc:
+        return JudgeResult(
+            "hoi_detr",
+            "unknown",
+            0.0,
+            extra={"reason": "hoi_detr_worker_error", "error": str(exc)[:300]},
+        )
+    if not resp.get("ok"):
+        return JudgeResult(
+            "hoi_detr",
+            "unknown",
+            0.0,
+            extra={
+                "reason": "hoi_detr_worker_error",
+                "error": str(resp.get("error", "infer_failed"))[:300],
+            },
+        )
+    h_img, w_img = bgr.shape[:2]
+    mapped: list[dict] = []
+    for det in resp.get("detections") or []:
+        box = map_box_from_square(
+            det["box"],
+            canvas_px=crop.canvas_px,
+            origin_x=crop.origin_xy[0],
+            origin_y=crop.origin_xy[1],
+            side_px=crop.side_px,
+            img_w=w_img,
+            img_h=h_img,
+        )
+        item = dict(det)
+        item["box"] = box
+        mapped.append(item)
+    hand = _associate_hand(
+        mapped,
+        crop.wrist_xy,
+        crop.side_px,
+        float(cfg.get("associate_radius_frac", 0.375)),
+    )
+    extra: dict[str, Any] = {
+        "mode": "crop",
+        "carried_wrist": crop.carried,
+        "n_detections": len(mapped),
+        "grasp": None,
+        "contact_state": "none",
+        "class_names": ["hand", "firstobject", "secondobject"],
+    }
+    if hand is None:
+        extra["reason"] = "hand_not_associated"
+        return JudgeResult("hoi_detr", "unknown", 0.0, extra=extra)
+
+    extra["hand_box"] = list(hand["box"])
+    extra["hand_score"] = float(hand["score"])
+    extra["assoc_dist"] = float(hand.get("assoc_dist") or 0.0)
+    hand_idx = int(hand.get("index", -1))
+    best_obj = None
+    best_prob = -1.0
+    for link in resp.get("hf") or []:
+        if int(link.get("a", -1)) != hand_idx:
+            continue
+        b_idx = int(link.get("b", -1))
+        if b_idx < 0 or b_idx >= len(mapped):
+            continue
+        prob = float(link.get("prob", 0.0))
+        if prob > best_prob:
+            best_prob = prob
+            best_obj = mapped[b_idx]
+            extra["hf_prob"] = prob
+    if best_obj is None:
+        extra["contact_state"] = "none"
+        return JudgeResult(
+            "hoi_detr",
+            "empty",
+            float(hand["score"]),
+            extra=extra,
+        )
+
+    extra["contact_state"] = "firstobject"
+    extra["first_obj_score"] = float(best_obj.get("score", 0.0))
+    second = _second_for_first(mapped, resp.get("fs") or [], int(best_obj.get("index", -1)))
+    if second is not None:
+        extra["second_obj_box"] = list(second["box"])
+        extra["second_obj_score"] = float(second.get("score", 0.0))
+    score = float(min(hand["score"], best_obj.get("score", 1.0), best_prob if best_prob > 0 else 1.0))
+    return JudgeResult(
+        "hoi_detr",
+        "holding",
+        score,
+        tuple(int(v) for v in best_obj["box"]),
+        extra=extra,
+    )
+
+
+def _second_for_first(mapped: list[dict], fs: list[dict], first_idx: int) -> dict | None:
+    best = None
+    best_p = -1.0
+    for link in fs:
+        if int(link.get("a", -1)) != first_idx:
+            continue
+        b_idx = int(link.get("b", -1))
+        if b_idx < 0 or b_idx >= len(mapped):
+            continue
+        prob = float(link.get("prob", 0.0))
+        if prob > best_p:
+            best_p = prob
+            best = mapped[b_idx]
+    return best
+
+
+def _path_status(cfg: dict) -> dict:
+    paths = resolve_paths(cfg)
+    return {
+        "repo": str(paths["repo"]),
+        "repo_ok": (paths["repo"] / "mmdet").is_dir() if isinstance(paths["repo"], Path) else False,
+        "checkpoint": str(paths["checkpoint"]),
+        "checkpoint_ok": paths["checkpoint"].is_file() if isinstance(paths["checkpoint"], Path) else False,
+        "python_bin": str(paths["python_bin"]),
+    }

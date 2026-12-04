@@ -16,7 +16,8 @@ from handobj.geometry.dual_hand_strip import build_dual_hand_strip
 from handobj.geometry.hand_roi import hand_roi
 from handobj.io.session_loader import FrameItem, SessionClip
 from handobj.io.video_frames import VideoFrameReader
-from handobj.judges import heuristic_judge, owlvit_judge, vlm_judge
+from handobj.geometry.wrist_crop import WristHoldTracker, build_wrist_crop
+from handobj.judges import heuristic_judge, hoi_detr_judge, owlvit_judge, vlm_judge
 from handobj.quality.sharpness import laplacian_variance
 from handobj.events.infer_events import infer_session_events
 
@@ -83,18 +84,23 @@ def analyze_session(
     progress: Callable[[int, int], None] | None = None,
     use_owlvit: bool | None = None,
     use_vlm: bool | None = None,
+    use_hoi_detr: bool | None = None,
 ) -> SessionAnalysis:
     cfg = config or load_config()
     roi_cfg = cfg.get("hand_roi") or {}
     h_cfg = (cfg.get("judges") or {}).get("heuristic") or {}
     o_cfg = (cfg.get("judges") or {}).get("owlvit") or {}
     v_cfg = (cfg.get("judges") or {}).get("vlm") or {}
+    hoi_cfg = (cfg.get("judges") or {}).get("hoi_detr") or {}
     if use_owlvit is not None:
         o_cfg = {**o_cfg, "enabled": use_owlvit}
     if use_vlm is not None:
         v_cfg = {**v_cfg, "enabled": use_vlm}
+    if use_hoi_detr is not None:
+        hoi_cfg = {**hoi_cfg, "enabled": use_hoi_detr}
     fuse_cfg = cfg.get("fusion") or {}
     ev_cfg = cfg.get("events") or {}
+    hoi_on = bool(hoi_cfg.get("enabled", False))
 
     analyzed: list[AnalyzedFrame] = []
     n = len(clip.frames)
@@ -105,10 +111,18 @@ def analyze_session(
     if v_cfg.get("palm_offset") is not None:
         roi_vlm["palm_offset"] = float(v_cfg["palm_offset"])
     fuse_vlm = dict(fuse_cfg)
-    if vlm_dual and v_cfg.get("require_bbox_for_holding") is False:
-        fuse_vlm["require_bbox_for_holding"] = False
-    elif vlm_dual:
-        fuse_vlm.setdefault("require_bbox_for_holding", False)
+    vlm_on = bool(v_cfg.get("enabled", False))
+    if vlm_on and vlm_dual:
+        if v_cfg.get("require_bbox_for_holding") is False:
+            fuse_vlm["require_bbox_for_holding"] = False
+        else:
+            fuse_vlm.setdefault("require_bbox_for_holding", False)
+
+    crop_cfg = {**roi_cfg, **hoi_cfg}
+    wrist_tracker = WristHoldTracker(
+        max_frames=int(hoi_cfg.get("wrist_hold_frames", 6)),
+        min_wrist_conf=float(crop_cfg.get("min_wrist_conf", 0.35)),
+    )
 
     frame_reader = VideoFrameReader()
     try:
@@ -124,13 +138,21 @@ def analyze_session(
             left_pocket = bool(wrist_in_pocket(kpts, "left")) if kpts is not None else False
             right_pocket = bool(wrist_in_pocket(kpts, "right")) if kpts is not None else False
             strip_cfg = {**roi_vlm, **v_cfg}
-            if vlm_dual and v_cfg.get("enabled", True):
+            crop_l = crop_r = None
+            if hoi_on:
+                crop_l = build_wrist_crop(bgr, kpts, "left", crop_cfg, wrist_tracker)
+                crop_r = build_wrist_crop(bgr, kpts, "right", crop_cfg, wrist_tracker)
+            if vlm_on and vlm_dual:
                 strip, l_roi, r_roi = build_dual_hand_strip(
                     bgr, kpts, fr.person_bbox, strip_cfg
                 )
             else:
                 l_roi = hand_roi(kpts, "left", w_img, h_img, roi_cfg, fr.person_bbox)
                 r_roi = hand_roi(kpts, "right", w_img, h_img, roi_cfg, fr.person_bbox)
+            if crop_l is not None:
+                l_roi = crop_l.roi_xyxy
+            if crop_r is not None:
+                r_roi = crop_r.roi_xyxy
             af = AnalyzedFrame(
                 frame=fr,
                 left_roi=l_roi,
@@ -141,7 +163,7 @@ def analyze_session(
                 right_pocket=right_pocket,
             )
             vlm_left = vlm_right = None
-            if vlm_dual and v_cfg.get("enabled", True):
+            if vlm_on and vlm_dual:
                 strip_history.append(strip)
                 strips = list(strip_history)
                 vlm_left, vlm_right = vlm_judge.run_vlm_dual_hands(
@@ -173,7 +195,7 @@ def analyze_session(
                     judges.append(
                         owlvit_judge.run_owlvit(bgr, roi, cfg={**o_cfg, **roi_cfg})
                     )
-                if v_cfg.get("enabled", True):
+                if vlm_on:
                     if vlm_dual:
                         jr = vlm_left if side == "left" else vlm_right
                         if jr is not None:
@@ -188,6 +210,11 @@ def analyze_session(
                                 cfg={**v_cfg, **roi_cfg},
                             )
                         )
+                if hoi_on:
+                    crop = crop_l if side == "left" else crop_r
+                    judges.append(
+                        hoi_detr_judge.run_hoi_detr(bgr, crop, cfg=hoi_cfg)
+                    )
                 fused = fuse_hand_frame(
                     judges,
                     cfg=fuse_vlm,

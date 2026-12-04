@@ -12,8 +12,8 @@ _REASON_ES: dict[str, str] = {
     "insufficient_evidence": "Sin prueba suficiente",
     "owlvit_holding_strict": "OWL con umbral alto",
     "owlvit_empty_strict": "OWL: mano vacía (umbral alto)",
-    "zero_shot_holding_strict": "VLM/OWL con umbral alto",
-    "zero_shot_empty_strict": "VLM/OWL: mano vacía (umbral alto)",
+    "zero_shot_holding_strict": "HOI-DETR/VLM/OWL con umbral alto",
+    "zero_shot_empty_strict": "HOI-DETR/VLM/OWL: mano vacía (umbral alto)",
 }
 
 

@@ -6,11 +6,22 @@ from handobj.judges.base import JudgeResult
 
 
 def _primary_zero_shot(by_name: dict, cfg: dict) -> JudgeResult | None:
-    pref = str(cfg.get("zero_shot_judge", "vlm")).lower()
-    vlm, owl = by_name.get("vlm"), by_name.get("owlvit")
-    if pref == "owlvit":
-        return owl or vlm
-    return vlm or owl
+    pref = str(cfg.get("zero_shot_judge", "hoi_detr")).lower()
+    named = {
+        "hoi_detr": by_name.get("hoi_detr"),
+        "vlm": by_name.get("vlm"),
+        "owlvit": by_name.get("owlvit"),
+    }
+    order = [pref, "hoi_detr", "vlm", "owlvit"]
+    seen: set[str] = set()
+    for key in order:
+        if key in seen:
+            continue
+        seen.add(key)
+        hit = named.get(key)
+        if hit is not None:
+            return hit
+    return None
 
 
 @dataclass
@@ -33,7 +44,7 @@ def fuse_hand_frame(
     """
     Very restrictive fusion (user policy):
     - Hand not visible → never holding, never “confident empty”; unknown only.
-    - Holding only from VLM/OWL zero-shot with high score (+ bbox if configured).
+    - Holding only from HOI-DETR/VLM/OWL zero-shot with high score (+ bbox if configured).
     - Pocket / blur → unknown (no object claim).
     """
     by_name = {r.judge: r for r in results}
@@ -75,7 +86,11 @@ def fuse_hand_frame(
                 reason="hand_in_pocket_not_evaluated",
             )
 
-    if o is not None and o.extra.get("reason") == "no_torch_transformers":
+    if o is not None and o.extra.get("reason") in (
+        "no_torch_transformers",
+        "hoi_detr_not_installed",
+        "hoi_detr_worker_error",
+    ):
         return FusedHandFrame(
             "unknown",
             0.0,

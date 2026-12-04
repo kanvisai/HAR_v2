@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
 
 from handobj.config import load_config
 from handobj.io.session_loader import load_session, load_video_clip
-from handobj.judges import owlvit_judge, vlm_judge
+from handobj.judges import hoi_detr_judge, owlvit_judge, vlm_judge
 from handobj.pipeline import SessionAnalysis, analyze_session, export_json
 from handobj.io.video_frames import VideoFrameReader
 from handobj.viz.overlay import OverlayDrawOptions, draw_analyzed_frame
@@ -50,17 +50,20 @@ class HandObjectViewer:
         self._frame_reader = VideoFrameReader()
         self._cfg = load_config()
         judges_cfg = self._cfg.get("judges") or {}
-        vlm_cfg_on = bool(judges_cfg.get("vlm", {}).get("enabled", True))
+        vlm_cfg_on = bool(judges_cfg.get("vlm", {}).get("enabled", False))
         owlvit_cfg_on = bool(judges_cfg.get("owlvit", {}).get("enabled", False))
+        hoi_cfg_on = bool(judges_cfg.get("hoi_detr", {}).get("enabled", True))
         self._use_vlm = tk.BooleanVar(value=vlm_cfg_on)
         self._use_owlvit = tk.BooleanVar(value=owlvit_cfg_on)
+        self._use_hoi = tk.BooleanVar(value=hoi_cfg_on)
         self._vlm_deps_ok = vlm_judge.available()
         self._owlvit_deps_ok = owlvit_judge.available()
+        self._hoi_deps_ok = hoi_detr_judge.available(judges_cfg.get("hoi_detr") or {})
         self._clean_video = tk.BooleanVar(value=False)
         self._clean_video.trace_add("write", lambda *_: self.draw())
         self._strict_info = (
-            "Restrictivo: sin mano visible → no evaluable. "
-            "Objeto solo VLM/OWL alto + bbox. Bolsillo/borroso → sin afirmar."
+            "Restrictivo: recorte de muñeca → HOI-DETR. "
+            "Objeto solo si hay enlace mano→firstobject + bbox. Bolsillo/borroso → sin afirmar."
         )
         self.status_var = tk.StringVar(value="Open a Kanvis session folder or mp4.")
         self.frame_pos_var = tk.StringVar(value="—")
@@ -90,8 +93,18 @@ class HandObjectViewer:
             side=tk.LEFT, padx=2
         )
         ttk.Button(top, text="Play/Pause", command=self.toggle_play).pack(side=tk.LEFT, padx=4)
+        hoi_label = (
+            "HOI-DETR (Hands23)"
+            if self._hoi_deps_ok
+            else "HOI-DETR (falta env/pesos)"
+        )
+        self._hoi_cb = ttk.Checkbutton(top, text=hoi_label, variable=self._use_hoi)
+        self._hoi_cb.pack(side=tk.LEFT, padx=6)
+        if not self._hoi_deps_ok:
+            self._hoi_cb.state(("disabled",))
+            self._use_hoi.set(False)
         vlm_label = (
-            "VLM (Qwen, por defecto)"
+            "VLM (Qwen)"
             if self._vlm_deps_ok
             else "VLM (falta: torch+transformers+accelerate)"
         )
@@ -217,6 +230,7 @@ class HandObjectViewer:
                     config=self._cfg,
                     use_owlvit=self._owlvit_effective(),
                     use_vlm=self._vlm_effective(),
+                    use_hoi_detr=self._hoi_effective(),
                     progress=lambda i, n: self.master.after(
                         0,
                         lambda: self.status_var.set(f"Analyzing {i}/{n}…"),
@@ -243,6 +257,7 @@ class HandObjectViewer:
                 config=self._cfg,
                 use_owlvit=self._owlvit_effective(),
                 use_vlm=self._vlm_effective(),
+                use_hoi_detr=self._hoi_effective(),
             )
             self._on_loaded(analysis)
         except Exception as exc:
@@ -266,6 +281,7 @@ class HandObjectViewer:
         chunks_txt = " ".join(f"{k}:{v}" for k, v in sorted(by_chunk.items()))
         self.status_var.set(
             f"{analysis.clip.session_id} · {n} frames ({chunks_txt}) · "
+            f"HOI={'on' if self._hoi_effective() else 'off'} "
             f"VLM={'on' if self._vlm_effective() else 'off'} "
             f"OWL={'on' if self._owlvit_effective() else 'off'} · {export_note}"
         )
@@ -283,18 +299,13 @@ class HandObjectViewer:
         return v if v > 0 else None
 
     def _vlm_effective(self) -> bool:
-        return bool(
-            self._use_vlm.get()
-            and self._vlm_deps_ok
-            and (self._cfg.get("judges") or {}).get("vlm", {}).get("enabled", True)
-        )
+        return bool(self._use_vlm.get() and self._vlm_deps_ok)
+
+    def _hoi_effective(self) -> bool:
+        return bool(self._use_hoi.get() and self._hoi_deps_ok)
 
     def _owlvit_effective(self) -> bool:
-        return bool(
-            self._use_owlvit.get()
-            and self._owlvit_deps_ok
-            and (self._cfg.get("judges") or {}).get("owlvit", {}).get("enabled", False)
-        )
+        return bool(self._use_owlvit.get() and self._owlvit_deps_ok)
 
     def _n(self) -> int:
         return len(self._analysis.frames) if self._analysis else 0
@@ -338,7 +349,18 @@ class HandObjectViewer:
                     "score": round(fused.score, 3),
                     "bbox": list(fused.obj_bbox_xyxy) if fused.obj_bbox_xyxy else None,
                     "judges": {
-                        k: {"label": v.label, "score": round(v.score, 3)}
+                        k: {
+                            "label": v.label,
+                            "score": round(v.score, 3),
+                            **(
+                                {
+                                    "contact": (v.extra or {}).get("contact_state"),
+                                    "hand_score": (v.extra or {}).get("hand_score"),
+                                }
+                                if k == "hoi_detr"
+                                else {}
+                            ),
+                        }
                         for k, v in fused.judges.items()
                     },
                 }
@@ -448,6 +470,10 @@ class HandObjectViewer:
     def _on_close(self) -> None:
         self._stop_play()
         self._frame_reader.close()
+        try:
+            hoi_detr_judge.shutdown()
+        except Exception:
+            pass
         self.master.destroy()
 
 

@@ -13,6 +13,10 @@ HAR/salida/
 HAR_en/temp_output/
 # Modelo YOLO
 *.pt
+*.pth
+
+# HOI-DETR clone + weights (isolated; not production)
+object_detection/third_party/HOI-DETR/
 
 # Entornos virtuales
 .venv/

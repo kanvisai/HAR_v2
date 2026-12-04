@@ -1,4 +1,5 @@
-# Restrictive hand-object policy (MVP until Hands23/SAM3 from Claude plan)
+# Restrictive hand-object policy. Default judge: HOI-DETR (Hands23 successor).
+# VLM is off: Qwen 7B OOM on a shared 5090. Do not enable VLM and HOI together.
 
 loader:
   export_fps: 3.0
@@ -24,7 +25,7 @@ judges:
     model_id: google/owlv2-base-patch16-ensemble
     score_thresh: 0.25
   vlm:
-    enabled: true
+    enabled: false
     dual_hands: true
     patch_px: 160
     palm_offset: 0.22
@@ -34,14 +35,32 @@ judges:
     min_confidence: 0.55
     max_new_tokens: 200
     require_bbox_for_holding: false
+  hoi_detr:
+    enabled: true
+    # Isolated env (not har/.venv). Empty → $HOI_DETR_ROOT / $HOI_DETR_PYTHON.
+    repo_root: ""
+    python_bin: ""
+    checkpoint: ""
+    model_config: projects/configs/co_dino_vit/co_dino_5scale_vit_large_coco_with_relation_only_all_losses_custom.py
+    device: cuda:0
+    score_thr: 0.3
+    nms_iou: 0.5
+    crop_px: 768
+    min_side_px: 256
+    forearm_scale: 2.5
+    palm_offset_frac: 0.20
+    wrist_hold_frames: 6
+    associate_radius_frac: 0.375
+    load_timeout_s: 180
+    infer_timeout_s: 60
 
 fusion:
   strict: true
-  zero_shot_judge: vlm
-  require_owlvit_for_holding: true
-  holding_min_score: 0.38
-  empty_min_score: 0.32
-  require_bbox_for_holding: false
+  zero_shot_judge: hoi_detr
+  require_owlvit_for_holding: false
+  holding_min_score: 0.30
+  empty_min_score: 0.30
+  require_bbox_for_holding: true
   min_sharpness: 25.0
   pocket_override_min_score: 0.55
 

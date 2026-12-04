@@ -1,6 +1,7 @@
 # Hand object detection (zero-shot, experimental)
 
-Offline tool aligned with `docs/HAND_OBJECT_ZERO_SHOT_TEST_PLAN.md` (MVP).
+Offline tool aligned with `docs/HAND_OBJECT_ZERO_SHOT_TEST_PLAN.md`.
+Does **not** touch C1/C2/C3, Triton, or production HAR.
 
 ## Quick start
 
@@ -10,36 +11,69 @@ cd object_detection
 ../har/.venv/bin/python3 hand_object_viewer_tk.py
 ```
 
-Zero-shot judge (default **VLM** Qwen2-VL; optional OWLv2):
+Default judge is **HOI-DETR** (Hands23 successor, [AhmadDarKhalil/HOI-DETR](https://github.com/AhmadDarKhalil/HOI-DETR)), not Qwen. VLM is off: the 7B model was OOMing the shared RTX 5090.
+
+## HOI-DETR (Hands23)
+
+The detector is HOI-DETR (ViT-L, trained on Hands23): hand / first-object / second-object boxes plus `hand→firstobject` links. We do **not** use the old Detectron2 Hands23 repo; HOI-DETR is the later checkpoint (+20 mAP₅₀ on Hands23 val).
+
+Per frame, per wrist (Kanvis 8-kpt pose):
+
+1. Square crop, side = `max(256, 2.5 × elbow–wrist)`, shifted 20% of the crop along elbow→wrist.
+2. Black-pad if it leaves the 1280×720 frame.
+3. Bicubic upscale to 768×768 (no super-resolution).
+4. If the wrist is missing, reuse the last valid one for up to 6 frames.
+5. Keep the detected hand whose center is nearest our wrist (`0.375 × crop side`). Ignore other people.
+6. **holding** only if that hand has a `firstobject` interaction + mapped bbox.
+
+HOI-DETR does **not** emit Hands23 contact labels (`portable object`, grasp type). We store `contact_state: firstobject | none` from its own class set.
+
+### Isolated environment (required)
+
+Do **not** install mmcv/mmdet into `har/.venv` (Python 3.13 + production torch). RTX 5090 needs PyTorch CUDA 12.8+ and mmcv built from source (`TORCH_CUDA_ARCH_LIST=12.0`).
+
+```bash
+# 1) clone + ~6 GB weights
+bash tools/setup_hoi_detr.sh
+
+# 2) create conda env `codetr` as printed by the script, then:
+export HOI_DETR_ROOT=$PWD/third_party/HOI-DETR
+export HOI_DETR_CHECKPOINT=$HOI_DETR_ROOT/checkpoints/epoch_5.pth
+export HOI_DETR_PYTHON=$HOME/miniforge3/envs/codetr/bin/python
+
+# 3) visor still runs in har/.venv; it talks to HOI via a worker process
+../har/.venv/bin/python3 hand_object_viewer_tk.py /path/to/clip_or_session
+
+# headless
+../har/.venv/bin/python3 tools/run_hoi_detr_session.py /path/to/clip_or_session
+```
+
+Empty `repo_root` / `python_bin` / `checkpoint` in `configs/default.yaml` fall back to those env vars, then `third_party/HOI-DETR`.
+
+Free GPU memory first (`nvidia-smi`). Do not load Qwen and HOI-DETR at the same time.
+
+## Optional VLM / OWLv2
 
 ```bash
 ../har/.venv/bin/pip install torch transformers accelerate Pillow qwen-vl-utils
 ```
 
-Default pipeline (**dual-hand strip**): pose wrists → 160×160 patches → 320×160 strip → **one VLM call** per frame (optional 3-frame temporal). Model: `Qwen/Qwen2.5-VL-7B-Instruct` on 5090.
+Keep `judges.vlm.enabled: false` unless HOI is off. Dual-hand VLM strip remains available as a fallback.
 
-Tune `configs/default.yaml`: `patch_px`, `palm_offset` (0.22 ≈ 22% elbow→wrist), `temporal_frames` (3), `video_sample_fps` (6).
+Pose comes from `poses_full.npy` (Kanvis/Triton), not YOLO11 per frame.
 
-Pose comes from `poses_full.npy` (Kanvis/Triton), not YOLO11 per frame — same wrist logic as YOLO COCO 9/10.
-
-**Note:** ~15–40 s per frame with 7B in transformers (faster with vLLM later); first run downloads weights.
-
-## Honest scope vs Claude plan
-
-`docs/HAND_OBJECT_ZERO_SHOT_TEST_PLAN.md` specifies **Hands23**, **local VLM**, and **SAM3 verification** before calling `holding`. **v0.1 only has** optional **OWL-ViT** + texture hints; the old “edges = object” shortcut caused **false holdings in pockets**. Default fusion is now **conservative** (pocket veto, holding only from OWL-ViT).
-
-## What is implemented (v0.1)
+## What is implemented
 
 | Stage | Status |
 |-------|--------|
 | Session / mp4 loader (8-kpt Kanvis `poses_full`) | Yes |
-| Hand ROI + person context bbox | Yes |
-| Sharpness (Laplacian) | Yes |
-| Judge: heuristic (edges) | Yes |
-| Judge: OWLv2 zero-shot (default; OWL-ViT v1 via `model_id`) | Optional |
+| Wrist crop 768 (Hands23 geometry) | Yes |
+| Judge: HOI-DETR isolated worker | Yes (needs `codetr` env + weights) |
+| Judge: heuristic (edges) | Optional |
+| Judge: OWLv2 / VLM Qwen | Optional, off by default |
 | Fusion + simple events | Yes |
-| Tk viewer (play / slider / JSON) | Yes |
-| Hands23 / VLM / SAM3 / full eval | Not yet |
+| Tk viewer | Yes |
+| SAM3 / 60-clip REPORT.md eval suite | Not in this pass |
 
 Outputs: `outputs_handobj/hand_object_summary.json` under the session folder.
 
@@ -49,4 +83,4 @@ Outputs: `outputs_handobj/hand_object_summary.json` under the session folder.
 
 ## Plan reference
 
-Full architecture: `/home/debian/dev/Proyectos/HAR_v2/docs/HAND_OBJECT_ZERO_SHOT_TEST_PLAN.md`
+Full architecture: `docs/HAND_OBJECT_ZERO_SHOT_TEST_PLAN.md`

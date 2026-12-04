@@ -81,9 +81,32 @@ def draw_analyzed_frame(
                     2,
                     cv2.LINE_AA,
                 )
-        if opts.obj_bbox and fused and fused.obj_bbox_xyxy is not None:
-            ox0, oy0, ox1, oy1 = fused.obj_bbox_xyxy
-            cv2.rectangle(out, (ox0, oy0), (ox1, oy1), (0, 255, 255), 2, cv2.LINE_AA)
+        if opts.obj_bbox and fused:
+            hoi = fused.judges.get("hoi_detr") if fused.judges else None
+            hand_box = None
+            if hoi is not None:
+                raw_hand = (hoi.extra or {}).get("hand_box")
+                if raw_hand and len(raw_hand) == 4:
+                    hand_box = tuple(int(v) for v in raw_hand)
+            if hand_box is not None:
+                hx0, hy0, hx1, hy1 = hand_box
+                cv2.rectangle(out, (hx0, hy0), (hx1, hy1), (220, 50, 32), 2, cv2.LINE_AA)
+            if fused.obj_bbox_xyxy is not None:
+                ox0, oy0, ox1, oy1 = fused.obj_bbox_xyxy
+                cv2.rectangle(out, (ox0, oy0), (ox1, oy1), (0, 255, 255), 2, cv2.LINE_AA)
+                if hoi is not None:
+                    contact = (hoi.extra or {}).get("contact_state")
+                    if contact:
+                        cv2.putText(
+                            out,
+                            str(contact),
+                            (ox0, min(out.shape[0] - 8, oy1 + 16)),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.45,
+                            (0, 255, 255),
+                            1,
+                            cv2.LINE_AA,
+                        )
     if not opts.on_video_text:
         return out
     ts = fr.ts_ms / 1000.0
