@@ -64,6 +64,183 @@ def discover_chunks(session_dir: Path) -> list[Path]:
     )
 
 
+def _user_sort_key(name: str) -> int:
+    m = re.search(r"(\d+)$", name)
+    return int(m.group(1)) if m else 0
+
+
+def discover_user_track_dirs(clip_dir: Path) -> list[Path]:
+    return sorted(
+        [
+            p
+            for p in clip_dir.iterdir()
+            if p.is_dir() and p.name.startswith("user_")
+            and (p / "poses_full.npy").is_file()
+        ],
+        key=lambda p: _user_sort_key(p.name),
+    )
+
+
+def is_triton_clip_dir(path: Path) -> bool:
+    """Triton/datos_limpios: clip.mp4 + user_N/poses_full.npy (+ pose_bundle, meta)."""
+    if not path.is_dir():
+        return False
+    has_video = (path / "clip.mp4").is_file() or (path / "clip_buffer.mp4").is_file()
+    return has_video and bool(discover_user_track_dirs(path))
+
+
+def _resolve_clip_video(clip_dir: Path) -> Path:
+    meta = _read_json(clip_dir / "meta.json")
+    if isinstance(meta, dict):
+        name = meta.get("clip_video") or meta.get("clip_filename")
+        if name:
+            candidate = clip_dir / str(name)
+            if candidate.is_file():
+                return candidate
+    for name in ("clip.mp4", "clip_buffer.mp4"):
+        candidate = clip_dir / name
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(f"No clip.mp4 / clip_buffer.mp4 in {clip_dir}")
+
+
+def _resolve_user_dir(clip_dir: Path, user_id: str | None) -> Path:
+    users = discover_user_track_dirs(clip_dir)
+    if not users:
+        raise FileNotFoundError(f"No user_*/poses_full.npy under {clip_dir}")
+    if user_id is None:
+        return users[0]
+    name = user_id if user_id.startswith("user_") else f"user_{user_id}"
+    for candidate in (clip_dir / name, clip_dir / user_id):
+        if candidate.is_dir() and (candidate / "poses_full.npy").is_file():
+            return candidate
+    raise FileNotFoundError(f"Track {user_id!r} not found under {clip_dir}")
+
+
+def _load_valid_mask(user_dir: Path, n_poses: int) -> np.ndarray | None:
+    for fname in ("valid_mask.npy", "valid_maskk.npy", "merged_valid_mask.npy"):
+        p = user_dir / fname
+        if not p.is_file():
+            continue
+        raw = np.load(p)
+        if raw.ndim == 2:
+            raw = raw.all(axis=1)
+        mask = np.asarray(raw, dtype=bool).reshape(-1)
+        if len(mask) >= n_poses:
+            return mask[:n_poses]
+        out = np.zeros(n_poses, dtype=bool)
+        out[: len(mask)] = mask
+        return out
+    return None
+
+
+def _video_fps_from_meta(clip_dir: Path, cap: cv2.VideoCapture) -> float:
+    meta = _read_json(clip_dir / "meta.json")
+    if isinstance(meta, dict) and meta.get("fps") is not None:
+        try:
+            return float(meta["fps"])
+        except (TypeError, ValueError):
+            pass
+    fps = float(cap.get(cv2.CAP_PROP_FPS))
+    return fps if fps > 1e-3 else 12.0
+
+
+def load_clip_poses_video(
+    video_path: Path,
+    poses_path: Path,
+    *,
+    valid_mask: np.ndarray | None = None,
+    session_id: str | None = None,
+    chunk_id: str = "video",
+    imgsz: int = 640,
+    video_space: bool = True,
+) -> SessionClip:
+    """1:1 vídeo ↔ poses_full (clip Triton o mp4 suelto)."""
+    video_path = video_path.expanduser().resolve()
+    poses_path = poses_path.expanduser().resolve()
+    parent = video_path.parent
+    poses, _ = load_poses_array(poses_path)
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise OSError(f"Cannot open {video_path}")
+    fps = _video_fps_from_meta(parent, cap)
+    n_vid = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or len(poses)
+    T = min(n_vid, len(poses))
+    if valid_mask is not None and len(valid_mask) < T:
+        valid_mask = None
+    frames_out: list[FrameItem] = []
+    sid = session_id or parent.name
+    for i in range(T):
+        if valid_mask is not None and not bool(valid_mask[i]):
+            continue
+        cap.set(cv2.CAP_PROP_POS_FRAMES, i)
+        ok, bgr = cap.read()
+        if not ok:
+            break
+        h, w = bgr.shape[:2]
+        kpts = _pose_row_to_kpts(
+            poses[i], w, h, video_space=video_space, imgsz=imgsz
+        )
+        bbox = person_bbox_from_kpts(kpts, w, h)
+        frames_out.append(
+            FrameItem(
+                session_id=sid,
+                chunk_id=chunk_id,
+                frame_idx_global=len(frames_out),
+                ts_ms=i * 1000.0 / fps,
+                image_path=video_path,
+                kpts=kpts,
+                person_bbox=bbox,
+                pose_index=i,
+                video_frame_index=i,
+            )
+        )
+    cap.release()
+    for j, fr in enumerate(frames_out):
+        fr.frame_idx_global = j
+    if not frames_out:
+        raise RuntimeError(
+            f"No frames with valid pose for {video_path.name} "
+            f"(poses {len(poses)}, mask skipped all?)"
+        )
+    return SessionClip(
+        session_id=sid,
+        session_dir=parent,
+        frames=frames_out,
+        export_fps=fps,
+        dense_poses_by_chunk={chunk_id: poses[:T]},
+    )
+
+
+def load_triton_clip(
+    clip_dir: Path,
+    *,
+    user_id: str | None = None,
+) -> SessionClip:
+    """Dataset Triton: clip.mp4 + user_X/poses_full.npy."""
+    clip_dir = clip_dir.expanduser().resolve()
+    if not is_triton_clip_dir(clip_dir):
+        raise FileNotFoundError(
+            f"Not a Triton clip folder (need clip.mp4 + user_*/poses_full.npy): {clip_dir}"
+        )
+    user_dir = _resolve_user_dir(clip_dir, user_id)
+    video = _resolve_clip_video(clip_dir)
+    poses_path = user_dir / "poses_full.npy"
+    poses, _ = load_poses_array(poses_path)
+    mask = _load_valid_mask(user_dir, len(poses))
+    imgsz = _inference_imgsz(clip_dir)
+    chunk_id = user_dir.name
+    return load_clip_poses_video(
+        video,
+        poses_path,
+        valid_mask=mask,
+        session_id=clip_dir.name,
+        chunk_id=chunk_id,
+        imgsz=imgsz,
+        video_space=True,
+    )
+
+
 def _read_json(path: Path) -> dict | list:
     if not path.is_file():
         return {}
@@ -174,14 +351,23 @@ def _load_manifest(chunk_dir: Path) -> tuple[list[dict], float, dict | None]:
     return list(raw.get("frames") or []), fps, raw
 
 
-def load_session(session_dir: Path, *, only_chunk: str | None = None) -> SessionClip:
+def load_session(
+    session_dir: Path,
+    *,
+    only_chunk: str | None = None,
+    user_id: str | None = None,
+) -> SessionClip:
     session_dir = session_dir.expanduser().resolve()
     session_id = session_dir.name
     chunks = discover_chunks(session_dir)
     if only_chunk:
         chunks = [c for c in chunks if c.name == only_chunk]
     if not chunks:
-        raise FileNotFoundError(f"No chunk_* under {session_dir}")
+        if is_triton_clip_dir(session_dir):
+            return load_triton_clip(session_dir, user_id=user_id)
+        raise FileNotFoundError(
+            f"No chunk_* and no Triton clip (clip.mp4 + user_*/poses_full.npy) in {session_dir}"
+        )
 
     frames_out: list[FrameItem] = []
     dense_by_chunk: dict[str, np.ndarray] = {}
@@ -290,47 +476,27 @@ def load_session(session_dir: Path, *, only_chunk: str | None = None) -> Session
 
 
 def load_video_clip(video_path: Path) -> SessionClip:
-    """Mp4 + poses_full.npy or merged.npy in the same folder (sparse fps)."""
+    """Mp4 + poses en la misma carpeta o carpeta Triton (user_*/poses_full.npy)."""
     video_path = video_path.expanduser().resolve()
     parent = video_path.parent
+    if is_triton_clip_dir(parent):
+        return load_triton_clip(parent, user_id=None)
     poses_path = parent / "poses_full.npy"
     if not poses_path.is_file():
         poses_path = parent / "merged.npy"
     if not poses_path.is_file():
-        raise FileNotFoundError(f"No poses_full.npy or merged.npy next to {video_path}")
-    poses, _ = load_poses_array(poses_path)
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise OSError(f"Cannot open {video_path}")
-    fps = float(cap.get(cv2.CAP_PROP_FPS)) or 12.0
-    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or len(poses)
-    frames_out: list[FrameItem] = []
-    T = min(n, len(poses))
-    for i in range(T):
-        cap.set(cv2.CAP_PROP_POS_FRAMES, i)
-        ok, bgr = cap.read()
-        if not ok:
-            break
-        h, w = bgr.shape[:2]
-        kpts = _pose_row_to_kpts(poses[i], w, h, video_space=True)
-        bbox = person_bbox_from_kpts(kpts, w, h)
-        frames_out.append(
-            FrameItem(
-                session_id=parent.name,
-                chunk_id="video",
-                frame_idx_global=i,
-                ts_ms=i * 1000.0 / fps,
-                image_path=video_path,
-                kpts=kpts,
-                person_bbox=bbox,
-                pose_index=i,
-            )
+        users = discover_user_track_dirs(parent)
+        if users:
+            return load_triton_clip(parent, user_id=users[0].name)
+        raise FileNotFoundError(
+            f"No poses_full.npy / merged.npy / user_*/poses_full.npy next to {video_path}"
         )
-    cap.release()
-    return SessionClip(
-        session_id=parent.name,
-        session_dir=parent,
-        frames=frames_out,
-        export_fps=fps,
-        dense_poses_by_chunk={"video": poses[:T]},
+    imgsz = _inference_imgsz(parent)
+    mask = _load_valid_mask(parent, int(np.load(poses_path, mmap_mode="r").shape[0]))
+    return load_clip_poses_video(
+        video_path,
+        poses_path,
+        valid_mask=mask,
+        imgsz=imgsz,
+        video_space=True,
     )

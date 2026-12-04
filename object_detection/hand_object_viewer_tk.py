@@ -6,6 +6,7 @@ Hand-held object viewer (zero-shot experimental).
   ../har/.venv/bin/python3 hand_object_viewer_tk.py
   ../har/.venv/bin/python3 hand_object_viewer_tk.py /path/session_uuid/
   ../har/.venv/bin/python3 hand_object_viewer_tk.py /path/clip_buffer.mp4
+  ../har/.venv/bin/python3 hand_object_viewer_tk.py /path/triton_clip/   # clip.mp4 + user_0/
 """
 from __future__ import annotations
 
@@ -148,7 +149,7 @@ class HandObjectViewer:
     def open_session(self) -> None:
         p = filedialog.askdirectory(
             initialdir=str(DEFAULT_BROWSE),
-            title="Kanvis session (chunk_*)",
+            title="Sesión Kanvis (chunk_*) o clip Triton (clip.mp4 + user_*)",
         )
         if p:
             self._load(Path(p))

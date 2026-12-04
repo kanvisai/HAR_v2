@@ -1,6 +1,6 @@
 # Kanvis data contract (handobj MVP)
 
-## Session layout
+## Session layout (Kanvis)
 
 ```
 <session_uuid>/
@@ -29,6 +29,23 @@ Coordinates: normalized 0–1. **Dense JPEG export** (`clip_buffer_dense_export`
 - One `FrameItem` per manifest JPEG, sorted by `clip_time_seconds` or `order / export_fps`.
 - Overlapping timestamps deduplicated.
 
+## Triton / datos_limpios clip layout
+
+```
+<clip_id>/
+  clip.mp4
+  meta.json
+  pose_bundle.json
+  user_0/
+    poses_full.npy
+    valid_mask.npy   # opcional; filas inválidas se omiten
+    poses.npy
+```
+
+Open the **clip folder** (not only `user_0/`). Default track: `user_0` if several exist.
+
+Coordinates: normalized 0–1 in **video** space (× width/height).
+
 ## Loader code
 
-See `handobj/io/session_loader.py` — `load_session()`, `load_video_clip()`.
+See `handobj/io/session_loader.py` — `load_session()`, `load_triton_clip()`, `load_video_clip()`.
