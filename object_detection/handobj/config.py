@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = ROOT / "configs" / "default.yaml"
 
 _DEFAULT: dict = {
+    "loader": {"export_fps": 3.0, "video_sample_fps": 3.0},
     "hand_roi": {
         "min_wrist_conf": 0.35,
         "min_elbow_conf": 0.35,

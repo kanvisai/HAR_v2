@@ -178,7 +178,10 @@ class HandObjectViewer:
 
         def work() -> None:
             try:
-                clip = load_session(session_dir)
+                clip = load_session(
+                    session_dir,
+                    video_sample_fps=self._video_sample_fps(),
+                )
                 analysis = analyze_session(
                     clip,
                     config=self._cfg,
@@ -200,7 +203,10 @@ class HandObjectViewer:
         self._stop_play()
         self.status_var.set("Loading video…")
         try:
-            clip = load_video_clip(video)
+            clip = load_video_clip(
+                video,
+                video_sample_fps=self._video_sample_fps(),
+            )
             analysis = analyze_session(
                 clip, config=self._cfg, use_owlvit=self._owlvit_effective()
             )
@@ -230,6 +236,17 @@ class HandObjectViewer:
             f"OWLv2={'on' if owlvit_on else 'off'} · {export_note}"
         )
         self.draw()
+
+    def _video_sample_fps(self) -> float | None:
+        loader = self._cfg.get("loader") or {}
+        raw = loader.get("video_sample_fps", loader.get("export_fps", 3.0))
+        if raw is None:
+            return None
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            return 3.0
+        return v if v > 0 else None
 
     def _owlvit_effective(self) -> bool:
         return bool(

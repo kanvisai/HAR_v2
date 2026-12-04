@@ -44,6 +44,8 @@ Coordinates: normalized 0–1. **Dense JPEG export** (`clip_buffer_dense_export`
 
 Open the **clip folder** (not only `user_0/`). Default track: `user_0` if several exist.
 
+By default only **~3 frames per second** of video are analyzed (`loader.video_sample_fps` in config), not every frame.
+
 Coordinates: normalized 0–1 in **video** space (× width/height).
 
 ## Loader code

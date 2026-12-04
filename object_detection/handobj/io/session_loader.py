@@ -134,6 +134,21 @@ def _load_valid_mask(user_dir: Path, n_poses: int) -> np.ndarray | None:
     return None
 
 
+def subsample_video_frame_indices(
+    n_frames: int,
+    video_fps: float,
+    *,
+    sample_fps: float | None,
+) -> list[int]:
+    """~sample_fps frames per second along [0, n_frames)."""
+    if n_frames <= 0:
+        return []
+    if sample_fps is None or sample_fps <= 0 or sample_fps >= video_fps:
+        return list(range(n_frames))
+    stride = max(1, int(round(video_fps / sample_fps)))
+    return list(range(0, n_frames, stride))
+
+
 def _video_fps_from_meta(clip_dir: Path, cap: cv2.VideoCapture) -> float:
     meta = _read_json(clip_dir / "meta.json")
     if isinstance(meta, dict) and meta.get("fps") is not None:
@@ -154,8 +169,9 @@ def load_clip_poses_video(
     chunk_id: str = "video",
     imgsz: int = 640,
     video_space: bool = True,
+    video_sample_fps: float | None = 3.0,
 ) -> SessionClip:
-    """1:1 vídeo ↔ poses_full (clip Triton o mp4 suelto)."""
+    """Vídeo ↔ poses_full; opcionalmente subsamplea a ~video_sample_fps Hz."""
     video_path = video_path.expanduser().resolve()
     poses_path = poses_path.expanduser().resolve()
     parent = video_path.parent
@@ -168,9 +184,10 @@ def load_clip_poses_video(
     T = min(n_vid, len(poses))
     if valid_mask is not None and len(valid_mask) < T:
         valid_mask = None
+    indices = subsample_video_frame_indices(T, fps, sample_fps=video_sample_fps)
     frames_out: list[FrameItem] = []
     sid = session_id or parent.name
-    for i in range(T):
+    for i in indices:
         if valid_mask is not None and not bool(valid_mask[i]):
             continue
         cap.set(cv2.CAP_PROP_POS_FRAMES, i)
@@ -203,11 +220,16 @@ def load_clip_poses_video(
             f"No frames with valid pose for {video_path.name} "
             f"(poses {len(poses)}, mask skipped all?)"
         )
+    timeline_fps = (
+        float(video_sample_fps)
+        if video_sample_fps and video_sample_fps > 0 and video_sample_fps < fps
+        else fps
+    )
     return SessionClip(
         session_id=sid,
         session_dir=parent,
         frames=frames_out,
-        export_fps=fps,
+        export_fps=timeline_fps,
         dense_poses_by_chunk={chunk_id: poses[:T]},
     )
 
@@ -216,6 +238,7 @@ def load_triton_clip(
     clip_dir: Path,
     *,
     user_id: str | None = None,
+    video_sample_fps: float | None = 3.0,
 ) -> SessionClip:
     """Dataset Triton: clip.mp4 + user_X/poses_full.npy."""
     clip_dir = clip_dir.expanduser().resolve()
@@ -238,6 +261,7 @@ def load_triton_clip(
         chunk_id=chunk_id,
         imgsz=imgsz,
         video_space=True,
+        video_sample_fps=video_sample_fps,
     )
 
 
@@ -356,6 +380,7 @@ def load_session(
     *,
     only_chunk: str | None = None,
     user_id: str | None = None,
+    video_sample_fps: float | None = 3.0,
 ) -> SessionClip:
     session_dir = session_dir.expanduser().resolve()
     session_id = session_dir.name
@@ -364,7 +389,11 @@ def load_session(
         chunks = [c for c in chunks if c.name == only_chunk]
     if not chunks:
         if is_triton_clip_dir(session_dir):
-            return load_triton_clip(session_dir, user_id=user_id)
+            return load_triton_clip(
+                session_dir,
+                user_id=user_id,
+                video_sample_fps=video_sample_fps,
+            )
         raise FileNotFoundError(
             f"No chunk_* and no Triton clip (clip.mp4 + user_*/poses_full.npy) in {session_dir}"
         )
@@ -475,19 +504,27 @@ def load_session(
     )
 
 
-def load_video_clip(video_path: Path) -> SessionClip:
+def load_video_clip(
+    video_path: Path,
+    *,
+    video_sample_fps: float | None = 3.0,
+) -> SessionClip:
     """Mp4 + poses en la misma carpeta o carpeta Triton (user_*/poses_full.npy)."""
     video_path = video_path.expanduser().resolve()
     parent = video_path.parent
     if is_triton_clip_dir(parent):
-        return load_triton_clip(parent, user_id=None)
+        return load_triton_clip(parent, user_id=None, video_sample_fps=video_sample_fps)
     poses_path = parent / "poses_full.npy"
     if not poses_path.is_file():
         poses_path = parent / "merged.npy"
     if not poses_path.is_file():
         users = discover_user_track_dirs(parent)
         if users:
-            return load_triton_clip(parent, user_id=users[0].name)
+            return load_triton_clip(
+                parent,
+                user_id=users[0].name,
+                video_sample_fps=video_sample_fps,
+            )
         raise FileNotFoundError(
             f"No poses_full.npy / merged.npy / user_*/poses_full.npy next to {video_path}"
         )
@@ -499,4 +536,5 @@ def load_video_clip(video_path: Path) -> SessionClip:
         valid_mask=mask,
         imgsz=imgsz,
         video_space=True,
+        video_sample_fps=video_sample_fps,
     )
