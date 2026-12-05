@@ -16,6 +16,7 @@ from handobj.geometry.dual_hand_strip import build_dual_hand_strip
 from handobj.geometry.hand_roi import hand_roi
 from handobj.io.session_loader import FrameItem, SessionClip
 from handobj.io.video_frames import VideoFrameReader
+from handobj.geometry.visibility import hand_not_visible_reason
 from handobj.geometry.wrist_crop import WristHoldTracker, build_wrist_crop
 from handobj.judges import heuristic_judge, hoi_detr_judge, owlvit_judge, vlm_judge
 from handobj.quality.sharpness import laplacian_variance
@@ -142,17 +143,15 @@ def analyze_session(
             if hoi_on:
                 crop_l = build_wrist_crop(bgr, kpts, "left", crop_cfg, wrist_tracker)
                 crop_r = build_wrist_crop(bgr, kpts, "right", crop_cfg, wrist_tracker)
-            if vlm_on and vlm_dual:
+                l_roi = crop_l.roi_xyxy if crop_l is not None else None
+                r_roi = crop_r.roi_xyxy if crop_r is not None else None
+            elif vlm_on and vlm_dual:
                 strip, l_roi, r_roi = build_dual_hand_strip(
                     bgr, kpts, fr.person_bbox, strip_cfg
                 )
             else:
                 l_roi = hand_roi(kpts, "left", w_img, h_img, roi_cfg, fr.person_bbox)
                 r_roi = hand_roi(kpts, "right", w_img, h_img, roi_cfg, fr.person_bbox)
-            if crop_l is not None:
-                l_roi = crop_l.roi_xyxy
-            if crop_r is not None:
-                r_roi = crop_r.roi_xyxy
             af = AnalyzedFrame(
                 frame=fr,
                 left_roi=l_roi,
@@ -176,6 +175,12 @@ def analyze_session(
                 sharp = af.sharp_left if side == "left" else af.sharp_right
                 in_pocket = bool(left_pocket if side == "left" else right_pocket)
                 if roi is None:
+                    why = "hand_not_visible"
+                    if kpts is not None:
+                        why = (
+                            hand_not_visible_reason(kpts, side, crop_cfg)
+                            or why
+                        )
                     setattr(
                         af,
                         side,
@@ -184,7 +189,7 @@ def analyze_session(
                             0.0,
                             None,
                             {},
-                            reason="hand_not_visible",
+                            reason=why,
                         ),
                     )
                     continue
@@ -212,9 +217,10 @@ def analyze_session(
                         )
                 if hoi_on:
                     crop = crop_l if side == "left" else crop_r
-                    judges.append(
-                        hoi_detr_judge.run_hoi_detr(bgr, crop, cfg=hoi_cfg)
-                    )
+                    if crop is not None:
+                        judges.append(
+                            hoi_detr_judge.run_hoi_detr(bgr, crop, cfg=hoi_cfg)
+                        )
                 fused = fuse_hand_frame(
                     judges,
                     cfg=fuse_vlm,

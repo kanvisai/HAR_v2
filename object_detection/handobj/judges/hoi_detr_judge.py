@@ -98,11 +98,17 @@ def available(cfg: dict | None = None) -> bool:
     return False
 
 
+def _box_sides(box) -> tuple[float, float]:
+    return float(box[2] - box[0]), float(box[3] - box[1])
+
+
 def _associate_hand(
     detections: list[dict],
     wrist_xy: tuple[float, float],
     side_px: int,
     radius_frac: float,
+    *,
+    max_hand_side_px: float,
 ) -> dict | None:
     hands = [d for d in detections if int(d.get("class_id", -1)) == 0]
     if not hands:
@@ -113,6 +119,9 @@ def _associate_hand(
     best_d = 1e18
     for hand in hands:
         box = hand["box"]
+        bw, bh = _box_sides(box)
+        if max(bw, bh) > float(max_hand_side_px):
+            continue
         cx = 0.5 * (box[0] + box[2])
         cy = 0.5 * (box[1] + box[3])
         dist = float(np.hypot(cx - wx, cy - wy))
@@ -307,11 +316,14 @@ def run_hoi_detr(
         item = dict(det)
         item["box"] = box
         mapped.append(item)
+    max_hand = float(cfg.get("max_hand_box_px", 110))
+    max_hand = min(max_hand, 0.32 * float(crop.side_px))
     hand = _associate_hand(
         mapped,
         crop.wrist_xy,
         crop.side_px,
         float(cfg.get("associate_radius_frac", 0.375)),
+        max_hand_side_px=max_hand,
     )
     extra: dict[str, Any] = {
         "mode": "crop",
@@ -353,6 +365,12 @@ def run_hoi_detr(
 
     extra["contact_state"] = "firstobject"
     extra["first_obj_score"] = float(best_obj.get("score", 0.0))
+    ow, oh = _box_sides(best_obj["box"])
+    max_obj = min(float(cfg.get("max_obj_box_px", 220)), 0.55 * float(crop.side_px))
+    if max(ow, oh) > max_obj:
+        extra["reason"] = "object_box_too_large"
+        extra["contact_state"] = "none"
+        return JudgeResult("hoi_detr", "unknown", float(hand["score"]), extra=extra)
     second = _second_for_first(mapped, resp.get("fs") or [], int(best_obj.get("index", -1)))
     if second is not None:
         extra["second_obj_box"] = list(second["box"])

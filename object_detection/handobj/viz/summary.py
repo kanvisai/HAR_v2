@@ -4,6 +4,7 @@ from handobj.fusion.fuse import FusedHandFrame
 
 _REASON_ES: dict[str, str] = {
     "hand_not_visible": "Mano no visible — no se puede afirmar objeto ni vacía",
+    "wrist_occluded_by_torso": "Muñeca tapada por el cuerpo — no se evalúa objeto en esa mano",
     "hand_in_pocket_not_evaluated": "Mano en bolsillo — no evaluable como «lleva objeto»",
     "hand_roi_too_blurry": "Imagen borrosa — no evaluable",
     "no_model_cannot_assert_holding": "Sin modelo: no se afirma objeto",
@@ -29,9 +30,12 @@ def hand_verdict_line(
 ) -> tuple[str, str]:
     name = _hand_name(side)
     if roi_missing or fused is None:
+        why = "hand_not_visible"
+        if fused is not None and getattr(fused, "reason", ""):
+            why = fused.reason
         return (
             f"Mano {name}: NO EVALUABLE",
-            _REASON_ES["hand_not_visible"],
+            _REASON_ES.get(why, _REASON_ES["hand_not_visible"]),
         )
     reason = getattr(fused, "reason", "") or ""
     lab = fused.label

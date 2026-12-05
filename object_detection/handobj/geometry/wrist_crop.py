@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from handobj.geometry.visibility import hand_not_visible_reason
+
 LE, RE, LW, RW = 2, 3, 4, 5
 
 
@@ -30,6 +32,7 @@ class WristCrop:
     image: np.ndarray
     roi_xyxy: tuple[int, int, int, int] | None
     carried: bool
+    skip_reason: str | None = None
 
 
 class WristHoldTracker:
@@ -158,14 +161,23 @@ def build_wrist_crop(
     cfg: dict,
     tracker: WristHoldTracker,
 ) -> WristCrop | None:
-    min_wrist = float(cfg.get("min_wrist_conf", 0.35))
+    min_wrist = float(cfg.get("min_wrist_conf", 0.55))
     tracker.min_wrist_conf = min_wrist
+    hidden = hand_not_visible_reason(kpts, side, cfg)
+    if hidden is not None:
+        tracker.resolve(None, side, min_elbow_conf=float(cfg.get("min_elbow_conf", 0.50)))
+        return None
+    allow_carry = int(cfg.get("wrist_hold_frames", 0)) > 0
     wrist, elbow, carried = tracker.resolve(
         kpts,
         side,
-        min_elbow_conf=float(cfg.get("min_elbow_conf", 0.35)),
+        min_elbow_conf=float(cfg.get("min_elbow_conf", 0.50)),
     )
     if wrist is None:
+        return None
+    if carried and not allow_carry:
+        return None
+    if bool(cfg.get("require_elbow", True)) and elbow is None:
         return None
     center, side_len = crop_geometry(
         wrist,

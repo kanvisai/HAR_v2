@@ -36,7 +36,7 @@ class FrameItem:
     frame_idx_global: int
     ts_ms: float
     image_path: Path
-    kpts: np.ndarray | None  # (8, 3) xy + conf (conf=1 if missing)
+    kpts: np.ndarray | None  # (8, 3) xy + pose conf (NaN xy if missing)
     person_bbox: tuple[int, int, int, int] | None
     pose_index: int = 0
     order_in_chunk: int = 0
@@ -175,7 +175,7 @@ def load_clip_poses_video(
     video_path = video_path.expanduser().resolve()
     poses_path = poses_path.expanduser().resolve()
     parent = video_path.parent
-    poses, _ = load_poses_array(poses_path)
+    poses, kp_conf = load_poses_array(poses_path)
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise OSError(f"Cannot open {video_path}")
@@ -195,8 +195,14 @@ def load_clip_poses_video(
         if not ok:
             break
         h, w = bgr.shape[:2]
+        conf_row = None if kp_conf is None else kp_conf[i]
         kpts = _pose_row_to_kpts(
-            poses[i], w, h, video_space=video_space, imgsz=imgsz
+            poses[i],
+            w,
+            h,
+            video_space=video_space,
+            imgsz=imgsz,
+            conf_row=conf_row,
         )
         bbox = person_bbox_from_kpts(kpts, w, h)
         frames_out.append(
@@ -302,16 +308,19 @@ def _pose_row_to_kpts(
     *,
     video_space: bool,
     imgsz: int = 640,
+    conf_row: np.ndarray | None = None,
 ) -> np.ndarray:
     out = np.full((8, 3), np.nan, dtype=np.float64)
     for j in range(min(8, len(row))):
         p = row[j]
         if p.ndim == 0:
             continue
-        if len(p) >= 3:
+        if conf_row is not None and j < len(conf_row) and np.isfinite(conf_row[j]):
+            conf = float(conf_row[j])
+        elif len(p) >= 3 and np.isfinite(p[2]):
             conf = float(p[2])
         else:
-            conf = 1.0 if np.isfinite(p).all() else 0.0
+            conf = 1.0 if np.isfinite(p[:2]).all() else 0.0
         pix = _norm_to_pixel(p[:2], w, h, video_space=video_space, imgsz=imgsz)
         if pix is None:
             continue
@@ -415,7 +424,7 @@ def load_session(
         poses_path = chunk_dir / "poses_full.npy"
         if not poses_path.is_file():
             continue
-        poses, _ = load_poses_array(poses_path)
+        poses, chunk_conf = load_poses_array(poses_path)
         dense_by_chunk[chunk_dir.name] = poses
         manifest, fps, fm_root = _load_manifest(chunk_dir)
         export_fps = fps
@@ -457,8 +466,16 @@ def load_session(
                 clip_cache=clip_cache,
             )
             video_space = coord_mode == "video"
+            conf_row = None
+            if chunk_conf is not None and 0 <= si < len(chunk_conf):
+                conf_row = chunk_conf[si]
             kpts = _pose_row_to_kpts(
-                overlay, w, h, video_space=video_space, imgsz=imgsz
+                overlay,
+                w,
+                h,
+                video_space=video_space,
+                imgsz=imgsz,
+                conf_row=conf_row,
             )
             bbox = person_bbox_from_kpts(kpts, w, h)
             ts_ms = frame_ts_ms(

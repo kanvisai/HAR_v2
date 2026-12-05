@@ -49,8 +49,15 @@ judges:
     min_side_px: 256
     forearm_scale: 2.5
     palm_offset_frac: 0.20
-    wrist_hold_frames: 6
+    wrist_hold_frames: 0
+    require_elbow: true
+    reject_torso_occlusion: true
+    torso_inset: 0.08
+    min_wrist_conf: 0.55
+    min_elbow_conf: 0.50
     associate_radius_frac: 0.375
+    max_hand_box_px: 110
+    max_obj_box_px: 220
     load_timeout_s: 180
     infer_timeout_s: 60
 
