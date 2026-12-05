@@ -4,6 +4,6 @@ First preflight/experiment run (or `tools/setup_yolo26_pose.py`) downloads and b
 
 - `yolo26s-pose.pt`
 - `yolo26s-pose.onnx`
-- `yolo26s-pose.engine` ← used for pose on mp4-only clips
+- `yolo26s-pose.engine` ← inferencia (export desde `.pt`; ONNX es artefacto intermedio)
 
 Large files are gitignored; keep them on the pilot machine after the one-time setup.

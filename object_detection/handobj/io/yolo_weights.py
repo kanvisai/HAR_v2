@@ -97,7 +97,7 @@ def export_onnx(
 
 
 def export_engine(
-    onnx_path: Path,
+    pt_path: Path,
     engine_path: Path = YOLO_ENGINE,
     *,
     imgsz: int = 640,
@@ -105,6 +105,7 @@ def export_engine(
     half: bool = True,
     log: Callable[[str], None] | None = None,
 ) -> Path:
+    """TensorRT export must use the .pt checkpoint (ultralytics no exporta engine desde .onnx)."""
     try:
         from ultralytics import YOLO
     except ImportError as exc:
@@ -113,10 +114,10 @@ def export_engine(
         _log_default(f"  TensorRT engine OK: {engine_path}", log)
         return engine_path.resolve()
     _log_default(
-        f"  Export TensorRT engine from {onnx_path.name} (varios min, GPU {device})…",
+        f"  Export TensorRT engine from {pt_path.name} (varios min, GPU {device})…",
         log,
     )
-    model = YOLO(str(onnx_path))
+    model = YOLO(str(pt_path))
     out = model.export(
         format="engine",
         imgsz=int(imgsz),
@@ -134,7 +135,7 @@ def ensure_yolo_pose_assets(
     force: bool = False,
     log: Callable[[str], None] | None = None,
 ) -> dict[str, str]:
-    """Una sola vez: .pt → .onnx → .engine en model_weights/."""
+    """Una sola vez: .pt → .onnx (artefacto) y .pt → .engine (inferencia) en model_weights/."""
     pt, onnx, eng = weights_paths()
     if force:
         for p in (eng, onnx):
@@ -143,7 +144,7 @@ def ensure_yolo_pose_assets(
     _log_default(f"YOLO26 pose weights dir: {WEIGHTS_DIR}", log)
     download_yolo_pt(pt, log=log)
     export_onnx(pt, onnx, imgsz=imgsz, log=log)
-    export_engine(onnx, eng, imgsz=imgsz, device=device, half=half, log=log)
+    export_engine(pt, eng, imgsz=imgsz, device=device, half=half, log=log)
     return {
         "model_pt": str(pt),
         "model_onnx": str(onnx),
