@@ -28,6 +28,11 @@ if [[ -z "${HOI_DETR_PYTHON:-}" ]]; then
 fi
 export HOI_DETR_PYTHON="${HOI_DETR_PYTHON:-}"
 
+# YOLO26s-pose (mp4 sin npy). Opcional: .engine para más FPS.
+export YOLO_POSE_MODEL="${YOLO_POSE_MODEL:-}"
+export YOLO_POSE_ENGINE="${YOLO_POSE_ENGINE:-}"
+export HANDOBJ_POSE_CACHE_DIR="${HANDOBJ_POSE_CACHE_DIR:-}"
+
 hoi_testset_check_env() {
   local err=0
   if [[ ! -x "$HOI_TESTSET_PYTHON" ]]; then

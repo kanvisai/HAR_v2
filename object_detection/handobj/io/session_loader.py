@@ -41,6 +41,7 @@ class FrameItem:
     pose_index: int = 0
     order_in_chunk: int = 0
     video_frame_index: int = 0
+    yolo_person_count: int | None = None  # solo si poses vienen de YOLO26
 
 
 @dataclass
@@ -176,6 +177,12 @@ def load_clip_poses_video(
     poses_path = poses_path.expanduser().resolve()
     parent = video_path.parent
     poses, kp_conf = load_poses_array(poses_path)
+    yolo_n_persons: np.ndarray | None = None
+    sidecar = video_path.parent / f"{video_path.stem}_yolo_n_persons.npy"
+    if not sidecar.is_file():
+        sidecar = poses_path.parent / f"{video_path.stem}_yolo_n_persons.npy"
+    if sidecar.is_file():
+        yolo_n_persons = np.load(sidecar)
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise OSError(f"Cannot open {video_path}")
@@ -205,6 +212,9 @@ def load_clip_poses_video(
             conf_row=conf_row,
         )
         bbox = person_bbox_from_kpts(kpts, w, h)
+        ypc: int | None = None
+        if yolo_n_persons is not None and i < len(yolo_n_persons):
+            ypc = int(yolo_n_persons[i])
         frames_out.append(
             FrameItem(
                 session_id=sid,
@@ -216,6 +226,7 @@ def load_clip_poses_video(
                 person_bbox=bbox,
                 pose_index=i,
                 video_frame_index=i,
+                yolo_person_count=ypc,
             )
         )
     cap.release()
@@ -525,8 +536,9 @@ def load_video_clip(
     video_path: Path,
     *,
     video_sample_fps: float | None = 6.0,
+    config: dict | None = None,
 ) -> SessionClip:
-    """Mp4 + poses en la misma carpeta o carpeta Triton (user_*/poses_full.npy)."""
+    """Mp4 + poses (npy, Triton, o YOLO26s on-demand según config pose_infer)."""
     video_path = video_path.expanduser().resolve()
     parent = video_path.parent
     if is_triton_clip_dir(parent):
@@ -535,6 +547,16 @@ def load_video_clip(
     if not poses_path.is_file():
         poses_path = parent / "merged.npy"
     if not poses_path.is_file():
+        from handobj.io.pose_yolo26 import cache_paths_for_video, ensure_poses_for_mp4
+
+        cached, _ = cache_paths_for_video(video_path, (config or {}).get("pose_infer"))
+        if cached.is_file():
+            poses_path = cached
+        else:
+            stem_npy = parent / f"{video_path.stem}_poses_full.npy"
+            if stem_npy.is_file():
+                poses_path = stem_npy
+    if not poses_path.is_file():
         users = discover_user_track_dirs(parent)
         if users:
             return load_triton_clip(
@@ -542,9 +564,16 @@ def load_video_clip(
                 user_id=users[0].name,
                 video_sample_fps=video_sample_fps,
             )
-        raise FileNotFoundError(
-            f"No poses_full.npy / merged.npy / user_*/poses_full.npy next to {video_path}"
-        )
+        pose_cfg = (config or {}).get("pose_infer") or {}
+        if bool(pose_cfg.get("enabled", True)):
+            poses_path = ensure_poses_for_mp4(
+                video_path,
+                pose_cfg=pose_cfg,
+            )
+        else:
+            raise FileNotFoundError(
+                f"No poses for {video_path.name}; set pose_infer.enabled or add poses_full.npy"
+            )
     imgsz = _inference_imgsz(parent)
     mask = _load_valid_mask(parent, int(np.load(poses_path, mmap_mode="r").shape[0]))
     return load_clip_poses_video(

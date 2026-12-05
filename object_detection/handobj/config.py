@@ -7,6 +7,16 @@ DEFAULT_CONFIG = ROOT / "configs" / "default.yaml"
 
 _DEFAULT: dict = {
     "loader": {"export_fps": 6.0, "video_sample_fps": 6.0},
+    "pose_infer": {
+        "enabled": True,
+        "imgsz": 640,
+        "device": 0,
+        "model_pt": "",
+        "model_engine": "",
+        "engine_auto_path": "",
+        "cache_dir": "",
+        "max_persons_per_frame": 1,
+    },
     "hand_roi": {
         "min_wrist_conf": 0.35,
         "min_elbow_conf": 0.35,

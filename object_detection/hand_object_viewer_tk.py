@@ -251,6 +251,7 @@ class HandObjectViewer:
             clip = load_video_clip(
                 video,
                 video_sample_fps=self._video_sample_fps(),
+                config=self._cfg,
             )
             analysis = analyze_session(
                 clip,

@@ -43,6 +43,62 @@ def category_map_from_testset(data: dict) -> dict[int, dict]:
     return {}
 
 
+def max_yolo_persons_in_frames(frames) -> int | None:
+    """Máximo de personas YOLO en frames; None si no hay metadatos YOLO."""
+    vals = [
+        int(fr.yolo_person_count)
+        for fr in frames
+        if getattr(fr, "yolo_person_count", None) is not None
+    ]
+    if not vals:
+        return None
+    return max(vals)
+
+
+def interval_has_multi_person(
+    frames,
+    *,
+    max_persons: int = 1,
+) -> tuple[bool, int | None]:
+    """
+    True si en el intervalo YOLO ve más de max_persons en algún frame muestreado.
+    Sin datos YOLO → False (no filtrar clips Kanvis con npy legacy).
+    """
+    peak = max_yolo_persons_in_frames(frames)
+    if peak is None:
+        return False, None
+    return peak > int(max_persons), peak
+
+
+def clip_multi_person_in_any_action(
+    timeline_frames: list,
+    actions: list[dict],
+    *,
+    frame_ts_s: Callable[[object], float],
+    max_persons: int = 1,
+    only_eval_categories: bool = True,
+) -> tuple[bool, int | None, int | None]:
+    """Si algún intervalo evaluable tiene >max_persons → ignorar todo el clip."""
+    for ai, act in enumerate(actions):
+        cat = int(act.get("categories", act.get("category", -1)))
+        if only_eval_categories and cat not in HOI_EVAL_CATEGORY_IDS:
+            continue
+        try:
+            t0 = parse_time_label(act["start"])
+            t1 = parse_time_label(act["end"])
+        except (KeyError, ValueError):
+            continue
+        subset = [
+            fr
+            for fr in timeline_frames
+            if t0 - 1e-6 <= frame_ts_s(fr) <= t1 + 1e-6
+        ]
+        bad, peak = interval_has_multi_person(subset, max_persons=max_persons)
+        if bad:
+            return True, peak, ai
+    return False, None, None
+
+
 def frame_matches_category(
     left_label: str | None,
     right_label: str | None,
@@ -233,7 +289,10 @@ def benchmark_one_frame_ms(
     from handobj.pipeline import analyze_session
 
     video_path = video_path.expanduser().resolve()
-    clip = load_video_clip(video_path, video_sample_fps=sample_fps)
+    cfg_full = load_config()
+    clip = load_video_clip(
+        video_path, video_sample_fps=sample_fps, config=cfg_full
+    )
     if not clip.frames:
         raise RuntimeError(f"No frames loaded for {video_path}")
     sub = clip.frames[: min(3, len(clip.frames))]
@@ -244,8 +303,7 @@ def benchmark_one_frame_ms(
         export_fps=clip.export_fps,
         dense_poses_by_chunk=clip.dense_poses_by_chunk,
     )
-    cfg = load_config()
-    cfg = _hoi_only_config(cfg)
+    cfg = _hoi_only_config(cfg_full)
 
     t0 = time.perf_counter()
     analyze_session(clip_sub, config=cfg, use_hoi_detr=True, use_vlm=False, use_owlvit=False)

@@ -60,7 +60,7 @@ Free GPU memory first (`nvidia-smi`). Do not load Qwen and HOI-DETR at the same 
 
 Keep `judges.vlm.enabled: false` unless HOI is off. Dual-hand VLM strip remains available as a fallback.
 
-Pose comes from `poses_full.npy` (Kanvis/Triton), not YOLO11 per frame.
+Pose: `poses_full.npy` (Kanvis/Triton) if present; otherwise **YOLO26s-pose** on the mp4 (`pose_infer` in config → `{clip_stem}_poses_full.npy` cache).
 
 ## What is implemented
 
@@ -83,6 +83,13 @@ JSON with `clips[]` (`path`, `actions[]` with `start`/`end` `MM:SS`, `categories
 
 ```bash
 cd object_detection
+
+# mp4-only testset: YOLO26s (ultralytics en har/.venv)
+export YOLO_POSE_MODEL=/path/yolo26s-pose.pt
+# opcional TensorRT (preflight una vez):
+export EXPORT_YOLO_ENGINE=1   # solo en preflight
+# tras export:
+export YOLO_POSE_ENGINE=/path/yolo26s-pose.engine
 
 # Background + tail -f (carga HOI_DETR_* y har/.venv automáticamente)
 ./tools/run_hoi_testset_preflight.sh /path/testset.json /tmp/preflight_report.json

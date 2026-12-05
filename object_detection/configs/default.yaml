@@ -6,6 +6,19 @@ loader:
   max_align_dt_ms: 70
   video_sample_fps: 6.0
 
+# mp4 sin npy (testset zero-shot): YOLO26s-pose → {stem}_poses_full.npy en cache
+pose_infer:
+  enabled: true
+  imgsz: 640
+  device: 0
+  max_persons_per_frame: 1
+  # Rutas (override con YOLO_POSE_MODEL / YOLO_POSE_ENGINE)
+  model_pt: ""
+  model_engine: ""
+  # Si vacío: {model_pt}.engine tras export
+  engine_auto_path: ""
+  cache_dir: ""
+
 hand_roi:
   min_wrist_conf: 0.45
   min_elbow_conf: 0.40

@@ -16,6 +16,13 @@ DEFAULT_YOLO26S_POSE = Path(
 )
 
 
+def _count_persons(result) -> int:
+    """Detecciones con bbox (pose model)."""
+    if result.boxes is None:
+        return 0
+    return int(len(result.boxes))
+
+
 def _pick_person(result) -> int | None:
     """Mayor área de bbox entre detecciones con keypoints."""
     if result.boxes is None or len(result.boxes) == 0:
@@ -64,9 +71,9 @@ def infer_poses_from_video(
     device: str | int | None = None,
     max_frames: int | None = None,
     progress: Callable[[int, int], None] | None = None,
-) -> tuple[np.ndarray, float, float]:
+) -> tuple[np.ndarray, float, float, np.ndarray]:
     """
-    Devuelve ``poses`` (T, 8, 3), ``fps`` y ``aspect`` del vídeo.
+    Devuelve ``poses`` (T, 8, 3), ``fps``, ``aspect`` y ``n_persons`` (T,) int por frame.
     """
     try:
         from ultralytics import YOLO
@@ -96,6 +103,7 @@ def infer_poses_from_video(
         predict_kw["device"] = device
 
     frames: list[np.ndarray] = []
+    person_counts: list[int] = []
     index = 0
     while True:
         ok, frame = cap.read()
@@ -104,7 +112,9 @@ def infer_poses_from_video(
         if max_frames is not None and index >= max_frames:
             break
         results = model.predict(frame, **predict_kw)
-        pose = _frame_to_pose(results[0], _pick_person(results[0]), width, height)
+        r0 = results[0]
+        person_counts.append(_count_persons(r0))
+        pose = _frame_to_pose(r0, _pick_person(r0), width, height)
         frames.append(pose)
         index += 1
         if progress is not None:
@@ -116,4 +126,5 @@ def infer_poses_from_video(
         raise RuntimeError(f"Sin frames leídos de {video}")
 
     poses = np.stack(frames, axis=0).astype(np.float64)
-    return poses, fps, aspect
+    n_persons = np.asarray(person_counts, dtype=np.int32)
+    return poses, fps, aspect, n_persons

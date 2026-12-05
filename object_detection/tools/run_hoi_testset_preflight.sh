@@ -47,6 +47,15 @@ CMD=(
   --log "$LOG"
   --sample-fps "$SAMPLE_FPS"
 )
+if [[ -n "${YOLO_POSE_MODEL:-}" ]]; then
+  CMD+=(--yolo-model "$YOLO_POSE_MODEL")
+fi
+if [[ -n "${YOLO_POSE_ENGINE:-}" ]]; then
+  CMD+=(--yolo-engine "$YOLO_POSE_ENGINE")
+fi
+if [[ "${EXPORT_YOLO_ENGINE:-0}" == "1" ]]; then
+  CMD+=(--export-yolo-engine)
+fi
 
 : >"$LOG"
 nohup "${CMD[@]}" >/dev/null 2>&1 &

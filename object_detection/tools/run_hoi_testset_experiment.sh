@@ -52,6 +52,12 @@ CMD=(
   --gpu-poll-s "$GPU_POLL_S"
 )
 
+if [[ -n "${YOLO_POSE_MODEL:-}" ]]; then
+  CMD+=(--yolo-model "$YOLO_POSE_MODEL")
+fi
+if [[ -n "${YOLO_POSE_ENGINE:-}" ]]; then
+  CMD+=(--yolo-engine "$YOLO_POSE_ENGINE")
+fi
 if [[ "$DEBUG" == "1" ]] || [[ "$DEBUG" == "true" ]] || [[ "$DEBUG" == "yes" ]]; then
   CMD+=(--debug --debug-max-clips "$DEBUG_MAX_CLIPS" --debug-max-actions "$DEBUG_MAX_ACTIONS")
 fi

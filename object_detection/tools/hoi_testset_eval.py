@@ -34,13 +34,68 @@ from handobj.eval.testset_hoi import (
     benchmark_one_frame_ms,
     category_map_from_testset,
     count_planned_frames,
+    clip_multi_person_in_any_action,
     frame_matches_category,
     load_testset,
     parse_time_label,
 )
 from handobj.io.session_loader import load_video_clip
 from handobj.judges import hoi_detr_judge
+from handobj.io.pose_yolo26 import (
+    cache_paths_for_video,
+    export_tensorrt_engine,
+    resolve_yolo_pt_path,
+    yolo_pose_available,
+)
 from handobj.pipeline import analyze_session
+
+
+def _merge_pose_cli(cfg: dict, args: argparse.Namespace | None) -> dict:
+    out = copy.deepcopy(cfg)
+    pose = dict(out.get("pose_infer") or {})
+    if args is None:
+        out["pose_infer"] = pose
+        return out
+    if getattr(args, "yolo_model", ""):
+        pose["model_pt"] = str(args.yolo_model)
+    if getattr(args, "yolo_engine", ""):
+        pose["model_engine"] = str(args.yolo_engine)
+    if getattr(args, "yolo_imgsz", None):
+        pose["imgsz"] = int(args.yolo_imgsz)
+    out["pose_infer"] = pose
+    return out
+
+
+def _video_has_poses_or_yolo(video: Path, cfg: dict) -> bool:
+    video = video.expanduser().resolve()
+    parent = video.parent
+    if (parent / f"{video.stem}_poses_full.npy").is_file():
+        return True
+    cached, _ = cache_paths_for_video(video, cfg.get("pose_infer"))
+    if cached.is_file():
+        return True
+    for name in ("poses_full.npy", "merged.npy"):
+        if (parent / name).is_file():
+            return True
+    pose = cfg.get("pose_infer") or {}
+    if bool(pose.get("enabled", True)):
+        ok, _ = yolo_pose_available(pose)
+        return ok
+    return False
+
+
+def _add_yolo_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--yolo-model",
+        default="",
+        help="YOLO26s-pose .pt (override config/env)",
+    )
+    parser.add_argument(
+        "--yolo-engine",
+        default="",
+        help="TensorRT .engine (faster infer)",
+    )
+    parser.add_argument("--yolo-imgsz", type=int, default=640)
 
 
 def _hoi_only_config(cfg: dict, sample_fps: float) -> dict:
@@ -128,26 +183,15 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         bad_times: list[str] = []
         unknown_cats: set[int] = set()
 
+        cfg = _merge_pose_cli(load_config(), args)
+        pose_infer = cfg.get("pose_infer") or {}
+
         for i, clip in enumerate(clips):
             p = Path(str(clip.get("path", ""))).expanduser()
             if not p.is_file():
                 missing_paths.append(str(clip.get("path")))
-            else:
-                parent = p.parent
-                has_pose = (parent / "poses_full.npy").is_file() or any(
-                    (parent / u.name / "poses_full.npy").is_file()
-                    for u in parent.iterdir()
-                    if u.is_dir() and u.name.startswith("user_")
-                ) if parent.is_dir() else False
-                if not has_pose and parent.is_dir():
-                    try:
-                        from handobj.io.session_loader import is_triton_clip_dir
-
-                        has_pose = is_triton_clip_dir(parent)
-                    except Exception:
-                        has_pose = False
-                if not has_pose:
-                    missing_poses.append(str(p))
+            elif not _video_has_poses_or_yolo(p, cfg):
+                missing_poses.append(str(p))
 
             for j, act in enumerate(clip.get("actions") or []):
                 n_actions += 1
@@ -169,8 +213,30 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             logger.log(f"ERROR: {len(missing_paths)} missing video paths (first 3):")
             for x in missing_paths[:3]:
                 logger.log(f"    {x}")
+        yolo_ok, yolo_msg = yolo_pose_available(pose_infer)
+        logger.log(f"  YOLO26 pose infer: {yolo_ok} ({yolo_msg})")
+
+        if getattr(args, "export_yolo_engine", False):
+            if not yolo_ok:
+                logger.log("ERROR: cannot export engine — fix YOLO setup first")
+            else:
+                try:
+                    pt = resolve_yolo_pt_path(pose_infer)
+                    logger.log(f"  Export TensorRT engine from {pt} (can take several min)…")
+                    eng = export_tensorrt_engine(
+                        pt,
+                        imgsz=int(pose_infer.get("imgsz", 640)),
+                        device=pose_infer.get("device", 0),
+                        pose_cfg=pose_infer,
+                    )
+                    logger.log(f"  Engine ready: {eng}")
+                    pose_infer["model_engine"] = str(eng)
+                    cfg["pose_infer"] = pose_infer
+                except Exception as exc:
+                    logger.log(f"ERROR: engine export failed: {exc}")
+
         if missing_poses:
-            logger.log(f"WARN: {len(missing_poses)} videos sin poses detectables (first 3):")
+            logger.log(f"ERROR: {len(missing_poses)} videos sin npy ni YOLO (first 3):")
             for x in missing_poses[:3]:
                 logger.log(f"    {x}")
         if bad_times:
@@ -178,7 +244,6 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         if unknown_cats:
             logger.log(f"WARN: category ids sin entrada en 'categories': {sorted(unknown_cats)}")
 
-        cfg = load_config()
         hoi_cfg = (cfg.get("judges") or {}).get("hoi_detr") or {}
         hoi_ok = hoi_detr_judge.available(hoi_cfg)
         logger.log(f"  HOI-DETR available: {hoi_ok}")
@@ -247,6 +312,9 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             "missing_videos": len(missing_paths),
             "missing_poses": len(missing_poses),
             "hoi_available": hoi_ok,
+            "yolo_pose_available": yolo_ok,
+            "yolo_pose_model": yolo_msg,
+            "pose_infer": pose_infer,
             "gpu": gsum,
             "estimates": estimates,
         }
@@ -255,7 +323,13 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         logger.log(f"Preflight report → {out_path}")
 
-        ok = not missing_paths and not bad_times and hoi_ok and not missing_poses
+        ok = (
+            not missing_paths
+            and not bad_times
+            and hoi_ok
+            and not missing_poses
+            and yolo_ok
+        )
         return 0 if ok else 2
     finally:
         logger.close()
@@ -281,6 +355,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         if args.debug:
             logger.log(f"  DEBUG limits: max_clips={max_clips} max_actions={max_actions}")
 
+        base_cfg = _merge_pose_cli(load_config(), args)
+        yolo_ok, yolo_msg = yolo_pose_available(base_cfg.get("pose_infer") or {})
+        logger.log(f"  YOLO pose: {yolo_ok} ({yolo_msg})")
+
         gpu_log_path = out_dir / "gpu_samples.jsonl"
         gpu_mon = GpuMonitor(interval_s=float(args.gpu_poll_s))
         gpu_mon.start()
@@ -288,7 +366,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         exit_code = 0
         for sample_fps in sample_fps_list:
             logger.log(f"=== sample_fps={sample_fps} ===")
-            cfg = _hoi_only_config(load_config(), sample_fps)
+            cfg = _hoi_only_config(base_cfg, sample_fps)
             rows: list[dict] = []
             detail_actions: list[dict] = []
             clip_cache: dict[tuple[str, float], object] = {}
@@ -305,7 +383,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                     if clip_key not in clip_cache:
                         logger.log(f"Loading clip [{ci+1}/{len(clips)}] {vpath.name} @ {sample_fps}fps")
                         clip_cache[clip_key] = load_video_clip(
-                            vpath, video_sample_fps=sample_fps
+                            vpath,
+                            video_sample_fps=sample_fps,
+                            config=cfg,
                         )
                     clip_full = clip_cache[clip_key]
                 except Exception as exc:
@@ -315,6 +395,40 @@ def cmd_run(args: argparse.Namespace) -> int:
                     continue
 
                 clips_done += 1
+                max_persons = int(
+                    (cfg.get("pose_infer") or {}).get("max_persons_per_frame", 1)
+                )
+                skip_clip, peak_p, trig_ai = clip_multi_person_in_any_action(
+                    clip_full.frames,
+                    clip_spec.get("actions") or [],
+                    frame_ts_s=lambda fr: fr.ts_ms / 1000.0,
+                    max_persons=max_persons,
+                )
+                if skip_clip:
+                    logger.log(
+                        f"  SKIP clip {vpath.name}: >{max_persons} persona(s) YOLO "
+                        f"(pico={peak_p}, acción índice {trig_ai})"
+                    )
+                    for ai, act in enumerate(clip_spec.get("actions") or []):
+                        cat = int(act.get("categories", act.get("category", -1)))
+                        row_base = {
+                            "clip_path": str(vpath),
+                            "clip_index": ci,
+                            "action_index": ai,
+                            "category_gt": cat,
+                            "category_name": (cat_map.get(cat) or {}).get("name", ""),
+                            "container_gt": act.get("container"),
+                            "sample_fps": sample_fps,
+                            "skipped": True,
+                            "skip_reason": "multi_person_in_clip",
+                            "yolo_person_peak": peak_p,
+                            "multi_person_trigger_action": trig_ai,
+                            "pass": None,
+                            "coverage": None,
+                        }
+                        rows.append(row_base)
+                    continue
+
                 for ai, act in enumerate(clip_spec.get("actions") or []):
                     if actions_done >= max_actions:
                         break
@@ -534,6 +648,12 @@ def main() -> int:
         default="12,6,3",
         help="Comma-separated fps for frame count / ETA",
     )
+    _add_yolo_args(p_pre)
+    p_pre.add_argument(
+        "--export-yolo-engine",
+        action="store_true",
+        help="Build TensorRT .engine from --yolo-model (once, GPU)",
+    )
 
     p_run = sub.add_parser("run", help="Run evaluation")
     p_run.add_argument("--testset", required=True)
@@ -553,6 +673,7 @@ def main() -> int:
     p_run.add_argument("--debug-max-clips", type=int, default=2)
     p_run.add_argument("--debug-max-actions", type=int, default=8)
     p_run.add_argument("--gpu-poll-s", type=float, default=2.0)
+    _add_yolo_args(p_run)
 
     args = parser.parse_args()
     if args.command == "preflight":
