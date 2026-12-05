@@ -302,10 +302,15 @@ def cmd_preflight(args: argparse.Namespace) -> int:
 
         estimates = []
         hoi_total_s = 0.0
+        hoi_frames_total = 0
+        yolo_video_frames_pending = sum(
+            video_frame_count(p)[0] for p in need_yolo
+        )
         for fps in sample_fps_list:
             n_act, n_skip, n_frames = count_planned_frames(
                 clips, fps, only_eval_categories=True
             )
+            hoi_frames_total += n_frames
             ms_pf = hoi_ms_pf
             est_s = (n_frames * ms_pf) / 1000.0 if ms_pf and n_frames else None
             if est_s:
@@ -327,12 +332,32 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 + (f" ({ms_pf:.1f} ms/frame)" if ms_pf else " (sin benchmark)")
             )
 
+        hoi_avg_ms: float | None = hoi_ms_pf
+        if hoi_avg_ms is None and hoi_frames_total > 0 and hoi_total_s > 0:
+            hoi_avg_ms = (hoi_total_s * 1000.0) / hoi_frames_total
+
         experiment_total_s: float | None = None
         if yolo_cache_s is not None and hoi_ms_pf is not None:
             experiment_total_s = float(yolo_cache_s) + hoi_total_s
 
         logger.log("")
         logger.log("========== ESTIMACIÓN EXPERIMENTO COMPLETO ==========")
+        logger.log(
+            f"  Frames HOI a procesar (suma pasadas {args.sample_fps}): "
+            f"{hoi_frames_total:,}".replace(",", ".")
+        )
+        if hoi_avg_ms is not None:
+            logger.log(
+                f"  Tiempo medio estimado HOI: {hoi_avg_ms:.1f} ms/frame "
+                f"(pipeline analyze_session, tras cache pose)"
+            )
+        else:
+            logger.log("  Tiempo medio HOI: n/d (benchmark falló)")
+        if yolo_video_frames_pending > 0 and yolo_ms_video is not None:
+            logger.log(
+                f"  Frames vídeo YOLO (cache pendiente): {yolo_video_frames_pending:,} "
+                f"@ {yolo_ms_video:.1f} ms/frame vídeo".replace(",", ".")
+            )
         logger.log(
             f"  Batería fps: {args.sample_fps}  "
             f"({len(sample_fps_list)} pasadas HOI)"
@@ -364,6 +389,9 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             "pose_infer": pose_infer,
             "gpu": gsum,
             "estimates": estimates,
+            "hoi_total_frames_all_passes": hoi_frames_total,
+            "hoi_avg_ms_per_frame": hoi_avg_ms,
+            "yolo_video_frames_pending": yolo_video_frames_pending,
             "yolo_ms_per_video_frame": yolo_ms_video,
             "yolo_cache_estimate_s": yolo_cache_s,
             "yolo_cache_estimate_human": format_duration_human(yolo_cache_s),
