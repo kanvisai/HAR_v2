@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from handobj.config import load_config
+from handobj.eval.action_diagnostics import summarize_action_analysis
 from handobj.eval.testset_hoi import (
     HOI_EVAL_CATEGORY_IDS,
     TeeLogger,
@@ -600,6 +601,18 @@ def cmd_run(args: argparse.Namespace) -> int:
                     for af in analysis.frames:
                         ll = af.left.label if af.left else "unknown"
                         rr = af.right.label if af.right else "unknown"
+                        l_reason = (af.left.reason if af.left else "") or ""
+                        r_reason = (af.right.reason if af.right else "") or ""
+                        hoi_l = (
+                            (af.left.judges or {}).get("hoi_detr").label
+                            if af.left and (af.left.judges or {}).get("hoi_detr")
+                            else ""
+                        )
+                        hoi_r = (
+                            (af.right.judges or {}).get("hoi_detr").label
+                            if af.right and (af.right.judges or {}).get("hoi_detr")
+                            else ""
+                        )
                         ok = frame_matches_category(ll, rr, cat)
                         if ok:
                             n_match += 1
@@ -611,6 +624,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                                 ),
                                 "left": ll,
                                 "right": rr,
+                                "left_reason": l_reason,
+                                "right_reason": r_reason,
+                                "hoi_left": hoi_l,
+                                "hoi_right": hoi_r,
                                 "match": ok,
                             }
                         )
@@ -618,13 +635,36 @@ def cmd_run(args: argparse.Namespace) -> int:
                     coverage = n_match / n_frames if n_frames else 0.0
                     passed = coverage >= min_coverage
                     ms_per_frame = (wall_s * 1000.0) / max(1, n_frames)
-
+                    diag = summarize_action_analysis(
+                        analysis.frames,
+                        category_id=cat,
+                        n_match=n_match,
+                        coverage=coverage,
+                        passed=passed,
+                    )
+                    lf = diag["label_frac"]
                     logger.log(
                         f"  action clip={vpath.name} cat={cat} "
                         f"{t0:.1f}-{t1:.1f}s frames={n_frames} "
                         f"cov={coverage:.2%} pass={passed} "
                         f"wall={wall_s:.2f}s ({ms_per_frame:.1f} ms/f)"
                     )
+                    logger.log(
+                        f"    labels L hold/empty/unk="
+                        f"{lf['left']['holding']:.0%}/"
+                        f"{lf['left']['empty']:.0%}/"
+                        f"{lf['left']['unknown']:.0%}  "
+                        f"R="
+                        f"{lf['right']['holding']:.0%}/"
+                        f"{lf['right']['empty']:.0%}/"
+                        f"{lf['right']['unknown']:.0%}  "
+                        f"hoi_raw={diag['hoi_raw_holding_frac']:.0%} "
+                        f"fused_hold={diag['fused_holding_frac']:.0%}"
+                    )
+                    if diag["scene_tags_str"]:
+                        logger.log(f"    scene_tags: {diag['scene_tags_str']}")
+                    for hint in diag.get("interpretation_hints") or []:
+                        logger.log(f"    · {hint}")
 
                     row = {
                         **row_base,
@@ -639,12 +679,29 @@ def cmd_run(args: argparse.Namespace) -> int:
                         "pass": passed,
                         "wall_time_s": wall_s,
                         "ms_per_frame": ms_per_frame,
+                        "left_holding_frac": lf["left"]["holding"],
+                        "left_empty_frac": lf["left"]["empty"],
+                        "left_unknown_frac": lf["left"]["unknown"],
+                        "right_holding_frac": lf["right"]["holding"],
+                        "right_empty_frac": lf["right"]["empty"],
+                        "right_unknown_frac": lf["right"]["unknown"],
+                        "hoi_raw_holding_frac": diag["hoi_raw_holding_frac"],
+                        "fused_holding_frac": diag["fused_holding_frac"],
+                        "target_unknown_frac": diag["target_unknown_frac"],
+                        "scene_tags": diag["scene_tags_str"],
+                        "reason_counts": json.dumps(
+                            diag["reason_counts"], ensure_ascii=False
+                        ),
+                        "interpretation_hints": " | ".join(
+                            diag.get("interpretation_hints") or []
+                        ),
                     }
                     rows.append(row)
                     detail_actions.append(
                         {
                             **row,
                             "frames": frame_rows,
+                            "diagnostics": diag,
                         }
                     )
                 if actions_done >= max_actions:
@@ -698,6 +755,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "wall_time_s",
                 "ms_per_frame",
                 "sample_fps",
+                "left_holding_frac",
+                "left_unknown_frac",
+                "right_holding_frac",
+                "right_unknown_frac",
+                "hoi_raw_holding_frac",
+                "fused_holding_frac",
+                "scene_tags",
+                "interpretation_hints",
             ]
             with csv_path.open("w", newline="", encoding="utf-8") as cf:
                 w = csv.DictWriter(cf, fieldnames=fieldnames, extrasaction="ignore")
@@ -705,11 +770,28 @@ def cmd_run(args: argparse.Namespace) -> int:
                 for r in rows:
                     w.writerow(r)
 
+            hard = [
+                r
+                for r in rows
+                if not r.get("skipped")
+                and (r.get("scene_tags") or not r.get("pass"))
+            ]
+            hard_path = out_dir / f"difficult_scenes_{tag}.csv"
+            with hard_path.open("w", newline="", encoding="utf-8") as hf:
+                w = csv.DictWriter(hf, fieldnames=fieldnames, extrasaction="ignore")
+                w.writeheader()
+                for r in hard:
+                    w.writerow(r)
+            summary["n_difficult_scene_rows"] = len(hard)
+
             logger.log(
                 f"  accuracy @ {sample_fps}fps: {summary['accuracy']:.2%} "
                 f"({summary['n_pass']}/{summary['n_actions_evaluated']})"
             )
-            logger.log(f"  wrote {csv_path}, {json_path}, {summary_path}")
+            logger.log(
+                f"  wrote {csv_path}, {hard_path} ({len(hard)} filas), "
+                f"{json_path}, {summary_path}"
+            )
             gpu_mon = GpuMonitor(interval_s=float(args.gpu_poll_s))
             gpu_mon.start()
 
