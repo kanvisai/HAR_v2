@@ -84,14 +84,11 @@ JSON with `clips[]` (`path`, `actions[]` with `start`/`end` `MM:SS`, `categories
 ```bash
 cd object_detection
 
-# mp4-only testset: YOLO26s (ultralytics en har/.venv)
-export YOLO_POSE_MODEL=/path/yolo26s-pose.pt
-# opcional TensorRT (preflight una vez):
-export EXPORT_YOLO_ENGINE=1   # solo en preflight
-# tras export:
-export YOLO_POSE_ENGINE=/path/yolo26s-pose.engine
+# mp4-only: la 1ª vez preflight/experiment descargan yolo26s-pose y crean
+# model_weights/yolo26s-pose.{pt,onnx,engine} (ultralytics en har/.venv).
+# Manual: ../har/.venv/bin/python3 tools/setup_yolo26_pose.py
 
-# Background + tail -f (carga HOI_DETR_* y har/.venv automáticamente)
+# Background + tail -f (carga HOI_DETR_* + YOLO engine automáticamente)
 ./tools/run_hoi_testset_preflight.sh /path/testset.json /tmp/preflight_report.json
 ./tools/run_hoi_testset_experiment.sh /path/testset.json /tmp/hoi_eval
 

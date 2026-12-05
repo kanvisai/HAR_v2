@@ -9,15 +9,17 @@ from typing import Callable
 
 import numpy as np
 
-_ROOT = Path(__file__).resolve().parents[3]
-_HAR = _ROOT / "har"
+_OBJ = Path(__file__).resolve().parents[2]
+_HAR = _OBJ.parent / "har"
 if str(_HAR) not in sys.path:
     sys.path.insert(0, str(_HAR))
 
-from pose_video_infer import (  # noqa: E402
-    DEFAULT_YOLO26S_POSE,
-    infer_poses_from_video,
+from handobj.io.yolo_weights import (  # noqa: E402
+    YOLO_ENGINE,
+    YOLO_PT,
+    weights_paths,
 )
+from pose_video_infer import infer_poses_from_video  # noqa: E402
 
 
 def _pose_cfg(cfg: dict | None) -> dict:
@@ -41,7 +43,10 @@ def resolve_yolo_pt_path(pose_cfg: dict | None = None) -> Path:
     env = os.environ.get("YOLO_POSE_MODEL", "").strip()
     if env and Path(env).is_file():
         return Path(env).expanduser().resolve()
-    return Path(DEFAULT_YOLO26S_POSE).expanduser().resolve()
+    pt, _, _ = weights_paths()
+    if pt.is_file():
+        return pt.resolve()
+    return YOLO_PT.resolve()
 
 
 def resolve_yolo_model_path(pose_cfg: dict | None = None) -> Path:
@@ -53,9 +58,14 @@ def resolve_yolo_model_path(pose_cfg: dict | None = None) -> Path:
             return p.resolve()
     pt_p = resolve_yolo_pt_path(pc)
     auto = str(pc.get("engine_auto_path") or "").strip()
-    default_eng = Path(auto) if auto else pt_p.with_suffix(".engine")
+    default_eng = Path(auto) if auto else YOLO_ENGINE
     if default_eng.is_file():
         return default_eng.resolve()
+    pt_dir_eng = pt_p.with_suffix(".engine")
+    if pt_dir_eng.is_file():
+        return pt_dir_eng.resolve()
+    if YOLO_ENGINE.is_file():
+        return YOLO_ENGINE.resolve()
     return pt_p
 
 

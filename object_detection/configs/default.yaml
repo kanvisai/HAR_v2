@@ -12,10 +12,9 @@ pose_infer:
   imgsz: 640
   device: 0
   max_persons_per_frame: 1
-  # Rutas (override con YOLO_POSE_MODEL / YOLO_POSE_ENGINE)
+  # Por defecto: object_detection/model_weights/yolo26s-pose.{pt,onnx,engine}
   model_pt: ""
   model_engine: ""
-  # Si vacío: {model_pt}.engine tras export
   engine_auto_path: ""
   cache_dir: ""
 

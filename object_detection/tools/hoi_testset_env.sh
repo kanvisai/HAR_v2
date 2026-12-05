@@ -28,10 +28,20 @@ if [[ -z "${HOI_DETR_PYTHON:-}" ]]; then
 fi
 export HOI_DETR_PYTHON="${HOI_DETR_PYTHON:-}"
 
-# YOLO26s-pose (mp4 sin npy). Opcional: .engine para más FPS.
-export YOLO_POSE_MODEL="${YOLO_POSE_MODEL:-}"
-export YOLO_POSE_ENGINE="${YOLO_POSE_ENGINE:-}"
+# YOLO26s-pose en object_detection/model_weights/ (setup_yolo26_pose.py una vez)
+MW="${HOI_TESTSET_ROOT}/model_weights"
+export YOLO_POSE_MODEL="${YOLO_POSE_MODEL:-$MW/yolo26s-pose.pt}"
+export YOLO_POSE_ONNX="${YOLO_POSE_ONNX:-$MW/yolo26s-pose.onnx}"
+export YOLO_POSE_ENGINE="${YOLO_POSE_ENGINE:-$MW/yolo26s-pose.engine}"
 export HANDOBJ_POSE_CACHE_DIR="${HANDOBJ_POSE_CACHE_DIR:-}"
+
+ensure_yolo_pose_weights() {
+  if [[ -f "$YOLO_POSE_ENGINE" ]]; then
+    return 0
+  fi
+  echo "YOLO: building model_weights (pt→onnx→engine), first run only…"
+  "$HOI_TESTSET_PYTHON" "$HOI_TESTSET_ROOT/tools/setup_yolo26_pose.py" --device "${YOLO_EXPORT_DEVICE:-0}"
+}
 
 hoi_testset_check_env() {
   local err=0

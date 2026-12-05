@@ -37,6 +37,7 @@ PIDFILE="$RUN_DIR/preflight.pid"
 META="$RUN_DIR/preflight.meta"
 
 hoi_testset_check_env
+ensure_yolo_pose_weights
 
 cd "$HOI_TESTSET_ROOT"
 
@@ -52,9 +53,6 @@ if [[ -n "${YOLO_POSE_MODEL:-}" ]]; then
 fi
 if [[ -n "${YOLO_POSE_ENGINE:-}" ]]; then
   CMD+=(--yolo-engine "$YOLO_POSE_ENGINE")
-fi
-if [[ "${EXPORT_YOLO_ENGINE:-0}" == "1" ]]; then
-  CMD+=(--export-yolo-engine)
 fi
 
 : >"$LOG"

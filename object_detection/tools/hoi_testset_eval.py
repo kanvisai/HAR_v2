@@ -41,12 +41,8 @@ from handobj.eval.testset_hoi import (
 )
 from handobj.io.session_loader import load_video_clip
 from handobj.judges import hoi_detr_judge
-from handobj.io.pose_yolo26 import (
-    cache_paths_for_video,
-    export_tensorrt_engine,
-    resolve_yolo_pt_path,
-    yolo_pose_available,
-)
+from handobj.io.pose_yolo26 import cache_paths_for_video, yolo_pose_available
+from handobj.io.yolo_weights import ensure_yolo_pose_assets
 from handobj.pipeline import analyze_session
 
 
@@ -216,24 +212,21 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         yolo_ok, yolo_msg = yolo_pose_available(pose_infer)
         logger.log(f"  YOLO26 pose infer: {yolo_ok} ({yolo_msg})")
 
-        if getattr(args, "export_yolo_engine", False):
-            if not yolo_ok:
-                logger.log("ERROR: cannot export engine — fix YOLO setup first")
-            else:
-                try:
-                    pt = resolve_yolo_pt_path(pose_infer)
-                    logger.log(f"  Export TensorRT engine from {pt} (can take several min)…")
-                    eng = export_tensorrt_engine(
-                        pt,
-                        imgsz=int(pose_infer.get("imgsz", 640)),
-                        device=pose_infer.get("device", 0),
-                        pose_cfg=pose_infer,
-                    )
-                    logger.log(f"  Engine ready: {eng}")
-                    pose_infer["model_engine"] = str(eng)
-                    cfg["pose_infer"] = pose_infer
-                except Exception as exc:
-                    logger.log(f"ERROR: engine export failed: {exc}")
+        if not getattr(args, "skip_yolo_setup", False):
+            try:
+                logger.log("  YOLO setup (pt→onnx→engine) if missing…")
+                w = ensure_yolo_pose_assets(
+                    imgsz=int(pose_infer.get("imgsz", 640)),
+                    device=pose_infer.get("device", 0),
+                    log=logger.log,
+                )
+                pose_infer["model_pt"] = w["model_pt"]
+                pose_infer["model_engine"] = w["model_engine"]
+                cfg["pose_infer"] = pose_infer
+                yolo_ok, yolo_msg = yolo_pose_available(pose_infer)
+            except Exception as exc:
+                logger.log(f"ERROR: YOLO weights setup failed: {exc}")
+                yolo_ok = False
 
         if missing_poses:
             logger.log(f"ERROR: {len(missing_poses)} videos sin npy ni YOLO (first 3):")
@@ -650,9 +643,9 @@ def main() -> int:
     )
     _add_yolo_args(p_pre)
     p_pre.add_argument(
-        "--export-yolo-engine",
+        "--skip-yolo-setup",
         action="store_true",
-        help="Build TensorRT .engine from --yolo-model (once, GPU)",
+        help="Do not download/export pt→onnx→engine (use existing model_weights)",
     )
 
     p_run = sub.add_parser("run", help="Run evaluation")
