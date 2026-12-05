@@ -32,8 +32,13 @@ from handobj.eval.testset_hoi import (
     TeeLogger,
     GpuMonitor,
     benchmark_one_frame_ms,
+    benchmark_yolo_ms_per_video_frame,
     category_map_from_testset,
+    clips_needing_yolo_pose_cache,
     count_planned_frames,
+    format_duration_human,
+    unique_video_paths,
+    video_frame_count,
     clip_multi_person_in_any_action,
     frame_matches_category,
     load_testset,
@@ -257,26 +262,54 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             logger.log("  WARN: nvidia-smi no disponible")
 
         sample_fps_list = [float(x) for x in args.sample_fps.split(",")]
-        bench_path = None
-        for clip in clips:
-            p = Path(str(clip.get("path", ""))).expanduser()
-            if p.is_file():
-                bench_path = p
-                break
+        unique_videos = unique_video_paths(clips)
+        need_yolo = clips_needing_yolo_pose_cache(unique_videos, pose_infer)
+        yolo_ms_video: float | None = None
+        yolo_cache_s: float | None = None
+        bench_path = unique_videos[0] if unique_videos else None
+
+        if bench_path and yolo_ok and need_yolo:
+            try:
+                yolo_ms_video = benchmark_yolo_ms_per_video_frame(
+                    bench_path, pose_cfg=pose_infer, log=logger.log
+                )
+                yolo_frames_total = sum(
+                    video_frame_count(p)[0] for p in need_yolo
+                )
+                yolo_cache_s = (yolo_frames_total * yolo_ms_video) / 1000.0
+                logger.log(
+                    f"  YOLO cache pendiente: {len(need_yolo)} clips, "
+                    f"~{yolo_frames_total} frames vídeo → "
+                    f"{format_duration_human(yolo_cache_s)}"
+                )
+            except Exception as exc:
+                logger.log(f"  YOLO benchmark falló: {exc}")
+        elif not need_yolo:
+            logger.log(
+                f"  YOLO pose cache: OK en {len(unique_videos)} clips (sin coste extra)"
+            )
+            yolo_cache_s = 0.0
+
+        hoi_ms_pf: float | None = None
+        if bench_path and hoi_ok:
+            try:
+                mid_fps = sample_fps_list[len(sample_fps_list) // 2]
+                _, hoi_ms_pf = benchmark_one_frame_ms(
+                    bench_path, mid_fps, log=logger.log
+                )
+            except Exception as exc:
+                logger.log(f"  HOI benchmark falló: {exc}")
 
         estimates = []
+        hoi_total_s = 0.0
         for fps in sample_fps_list:
             n_act, n_skip, n_frames = count_planned_frames(
                 clips, fps, only_eval_categories=True
             )
-            est_s = None
-            ms_pf = None
-            if bench_path and hoi_ok:
-                try:
-                    _, ms_pf = benchmark_one_frame_ms(bench_path, fps, log=logger.log)
-                    est_s = (n_frames * ms_pf) / 1000.0
-                except Exception as exc:
-                    logger.log(f"  benchmark failed @ {fps} fps: {exc}")
+            ms_pf = hoi_ms_pf
+            est_s = (n_frames * ms_pf) / 1000.0 if ms_pf and n_frames else None
+            if est_s:
+                hoi_total_s += est_s
             estimates.append(
                 {
                     "sample_fps": fps,
@@ -285,17 +318,38 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                     "n_frames_estimate": n_frames,
                     "ms_per_frame_estimate": ms_pf,
                     "wall_time_estimate_s": est_s,
-                    "wall_time_estimate_h": (est_s / 3600.0) if est_s else None,
+                    "wall_time_estimate_human": format_duration_human(est_s),
                 }
             )
             logger.log(
-                f"  @ {fps} fps: ~{n_frames} frames, ~{n_act} actions "
-                + (
-                    f"→ ~{est_s/60:.1f} min ({ms_pf:.1f} ms/frame)"
-                    if est_s and ms_pf
-                    else ""
-                )
+                f"  HOI @ {fps} fps: ~{n_frames} frames, {n_act} acciones → "
+                f"{format_duration_human(est_s)}"
+                + (f" ({ms_pf:.1f} ms/frame)" if ms_pf else " (sin benchmark)")
             )
+
+        experiment_total_s: float | None = None
+        if yolo_cache_s is not None and hoi_ms_pf is not None:
+            experiment_total_s = float(yolo_cache_s) + hoi_total_s
+
+        logger.log("")
+        logger.log("========== ESTIMACIÓN EXPERIMENTO COMPLETO ==========")
+        logger.log(
+            f"  Batería fps: {args.sample_fps}  "
+            f"({len(sample_fps_list)} pasadas HOI)"
+        )
+        logger.log(
+            f"  YOLO pose (1× por clip sin cache): "
+            f"{format_duration_human(yolo_cache_s)}"
+        )
+        logger.log(f"  HOI suma {len(sample_fps_list)} pasadas: {format_duration_human(hoi_total_s)}")
+        logger.log(
+            f"  TOTAL aproximado: {format_duration_human(experiment_total_s)}"
+        )
+        if experiment_total_s is None:
+            logger.log(
+                "  (TOTAL n/d si falló benchmark YOLO u HOI; revisa errores arriba)"
+            )
+        logger.log("===================================================")
 
         report = {
             "testset": str(testset_path),
@@ -310,6 +364,20 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             "pose_infer": pose_infer,
             "gpu": gsum,
             "estimates": estimates,
+            "yolo_ms_per_video_frame": yolo_ms_video,
+            "yolo_cache_estimate_s": yolo_cache_s,
+            "yolo_cache_estimate_human": format_duration_human(yolo_cache_s),
+            "hoi_ms_per_analyzed_frame": hoi_ms_pf,
+            "hoi_total_all_passes_s": hoi_total_s if hoi_ms_pf else None,
+            "hoi_total_all_passes_human": format_duration_human(
+                hoi_total_s if hoi_ms_pf else None
+            ),
+            "experiment_total_estimate_s": experiment_total_s,
+            "experiment_total_estimate_human": format_duration_human(
+                experiment_total_s
+            ),
+            "n_unique_videos": len(unique_videos),
+            "n_videos_need_yolo_cache": len(need_yolo),
         }
         out_path = Path(args.out).expanduser().resolve() if args.out else testset_path.parent / "preflight_report.json"
         out_path.parent.mkdir(parents=True, exist_ok=True)

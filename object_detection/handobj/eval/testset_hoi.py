@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import threading
 import time
@@ -222,6 +223,89 @@ class TeeLogger:
 
     def close(self) -> None:
         self._file.close()
+
+
+def format_duration_human(seconds: float | None) -> str:
+    if seconds is None or not math.isfinite(seconds) or seconds < 0:
+        return "n/d"
+    if seconds < 90:
+        return f"{seconds:.0f} s"
+    if seconds < 3600:
+        return f"{seconds / 60.0:.1f} min"
+    h = int(seconds // 3600)
+    m = int(round((seconds % 3600) / 60.0))
+    return f"{h} h {m} min ({seconds / 3600.0:.2f} h)"
+
+
+def unique_video_paths(clips: list[dict]) -> list[Path]:
+    seen: set[str] = set()
+    out: list[Path] = []
+    for clip in clips:
+        p = Path(str(clip.get("path", ""))).expanduser()
+        if not p.is_file():
+            continue
+        key = str(p.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p.resolve())
+    return out
+
+
+def video_frame_count(path: Path) -> tuple[int, float]:
+    import cv2
+
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        return 0, 12.0
+    fps = float(cap.get(cv2.CAP_PROP_FPS)) or 12.0
+    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    cap.release()
+    return n, fps
+
+
+def clips_needing_yolo_pose_cache(
+    paths: list[Path], pose_cfg: dict | None
+) -> list[Path]:
+    from handobj.io.pose_yolo26 import cache_paths_for_video, yolo_n_persons_path_for_video
+
+    need: list[Path] = []
+    for p in paths:
+        npy, _ = cache_paths_for_video(p, pose_cfg)
+        n_persons = yolo_n_persons_path_for_video(p, pose_cfg)
+        if npy.is_file() and n_persons.is_file():
+            continue
+        need.append(p)
+    return need
+
+
+def benchmark_yolo_ms_per_video_frame(
+    video_path: Path,
+    *,
+    pose_cfg: dict | None = None,
+    sample_frames: int = 24,
+    log: Callable[[str], None] | None = None,
+) -> float:
+    from handobj.io.pose_yolo26 import resolve_yolo_model_path
+    from pose_video_infer import infer_poses_from_video
+
+    video_path = video_path.expanduser().resolve()
+    model = resolve_yolo_model_path(pose_cfg)
+    n = max(8, int(sample_frames))
+    t0 = time.perf_counter()
+    infer_poses_from_video(
+        video_path,
+        model,
+        max_frames=n,
+        device=(pose_cfg or {}).get("device", 0),
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    ms_pf = elapsed_ms / n
+    if log:
+        log(
+            f"  YOLO benchmark {video_path.name}: {n} frames → {ms_pf:.1f} ms/frame (video)"
+        )
+    return ms_pf
 
 
 def count_planned_frames(
