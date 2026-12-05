@@ -1,0 +1,65 @@
+{
+    "categories": [
+      {
+        "id": 1,
+        "name": "Mano izquierda",
+        "description": "Objeto en mano izquierda"
+      },
+      {
+        "id": 2,
+        "name": "Mano derecha",
+        "description": "Objeto en mano derecha"
+      },
+      {
+        "id": 3,
+        "name": "Ambas manos",
+        "description": "Objeto en ambas manos"
+      },
+      {
+        "id": 4,
+        "name": "Izquierda carrito",
+        "description": "Carrito en mano izquierda"
+      },
+      {
+        "id": 5,
+        "name": "Derecha carrito",
+        "description": "Carrito en mano derecha"
+      },
+      {
+        "id": 6,
+        "name": "Ambas manos carrito",
+        "description": "Carrito en ambas manos"
+      },
+      {
+        "id": 7,
+        "name": "Izquierda contenedor",
+        "description": "Mano izquierda introduce objeto en contenedor"
+      },
+      {
+        "id": 8,
+        "name": "Derecha contenedor",
+        "description": "Mano derecha introduce objeto en contenedor"
+      },
+      {
+        "id": 9,
+        "name": "Ambas manos contenedor",
+        "description": "Ambas manos introducen objeto en contenedor"
+      },
+      {
+        "id": 10,
+        "name": "Izquierda libre",
+        "description": "Mano izquierda esta libre"
+      },
+      {
+        "id": 11,
+        "name": "Derecha libre",
+        "description": "Mano derecha esta libre"
+      },
+      {
+        "id": 12,
+        "name": "Ambas manos libres",
+        "description": "Ambas manos estan libres"
+      }
+    ]
+}
+  

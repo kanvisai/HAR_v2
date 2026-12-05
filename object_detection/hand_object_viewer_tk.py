@@ -364,23 +364,55 @@ class HandObjectViewer:
                         for k, v in fused.judges.items()
                     },
                 }
-        ev_preview = [e for e in self._analysis.events[:8]]
+        ev_preview = self._events_preview_for_index(i)
+        row["wrist_zones"] = {
+            "left": getattr(af, "left_wrist_zone", "unknown"),
+            "right": getattr(af, "right_wrist_zone", "unknown"),
+        }
         panel = {
             "hand_object_frame": row,
-            "events_preview": [
-                {
-                    "hand": e.hand,
-                    "type": e.event_type,
-                    "from_s": round(e.start_ts_ms / 1000.0, 2),
-                    "to_s": round(e.end_ts_ms / 1000.0, 2),
-                }
-                for e in ev_preview
-            ],
+            "events_preview": ev_preview,
         }
         self._update_summary_panel(af)
         self._update_frame_pos_label(i, af)
         self.json_panel.delete("1.0", tk.END)
         self.json_panel.insert(tk.END, json.dumps(panel, indent=2))
+
+    def _events_preview_for_index(self, timeline_idx: int) -> list[dict]:
+        if not self._analysis:
+            return []
+        out: list[dict] = []
+        for e in self._analysis.events[:12]:
+            ev = e.evidence or {}
+            last_hold = ev.get("last_hold_idx")
+            disp = ev.get("disappearance_idx")
+            in_segment = (
+                timeline_idx >= int(ev.get("segment_start_idx", -1))
+                and timeline_idx <= int(last_hold if last_hold is not None else -1)
+            )
+            near_loss = disp is not None and abs(timeline_idx - int(disp)) <= 2
+            out.append(
+                {
+                    "hand": e.hand,
+                    "type": e.event_type,
+                    "from_s": round(e.start_ts_ms / 1000.0, 2),
+                    "to_s": round(e.end_ts_ms / 1000.0, 2),
+                    "highlights_current_frame": in_segment or near_loss,
+                    "first_seen_frame_idx": ev.get("first_seen_frame_idx"),
+                    "last_seen_frame_idx": ev.get("last_seen_frame_idx"),
+                    "object_track_merged": ev.get("object_track_merged"),
+                    "bridged_gaps": ev.get("bridged_internal_gaps"),
+                    "last_bbox": ev.get("last_bbox"),
+                    "last_wrist_zone": ev.get("last_wrist_zone"),
+                    "wrist_zone_at_loss": ev.get("wrist_zone_at_loss"),
+                    "wrist_zone_at_loss_dominant": ev.get(
+                        "wrist_zone_at_loss_dominant"
+                    ),
+                    "pocket_sides_during_hold": ev.get("pocket_sides_during_hold"),
+                    "after_empty_frames": ev.get("after_empty"),
+                }
+            )
+        return out
 
     def _update_summary_panel(self, af) -> None:
         headline = frame_headline(
@@ -411,9 +443,33 @@ class HandObjectViewer:
             self.summary_panel.insert(tk.END, det + "\n\n", "meta")
         meta = (
             f"{af.frame.chunk_id} · frame {af.frame.frame_idx_global} · "
-            f"t = {af.frame.ts_ms / 1000.0:.2f} s"
+            f"t = {af.frame.ts_ms / 1000.0:.2f} s · "
+            f"zonas μñeca L={getattr(af, 'left_wrist_zone', '?')} "
+            f"R={getattr(af, 'right_wrist_zone', '?')}"
         )
         self.summary_panel.insert(tk.END, meta, "meta")
+        if self._analysis:
+            idx = self._index
+            for e in self._analysis.events:
+                ev = e.evidence or {}
+                lh = ev.get("last_hold_idx")
+                if lh is None or idx != int(lh):
+                    continue
+                dom = ev.get("wrist_zone_at_loss_dominant")
+                loss_z = ev.get("wrist_zone_at_loss")
+                self.summary_panel.insert(
+                    tk.END,
+                    (
+                        f"\nÚltima vista objeto ({e.hand}): "
+                        f"f{ev.get('last_seen_frame_idx')} · "
+                        f"zona {ev.get('last_wrist_zone')} · "
+                        f"pérdida→{loss_z}"
+                        + (f" (dom. {dom})" if dom else "")
+                        + f" · {e.event_type}"
+                    ),
+                    "meta",
+                )
+                break
         self.summary_panel.configure(state=tk.DISABLED)
 
     def _on_slider(self, val: str) -> None:

@@ -11,7 +11,7 @@ import numpy as np
 
 from handobj.config import load_config
 from handobj.fusion.fuse import FusedHandFrame, fuse_hand_frame
-from handobj.geometry.body_zones import wrist_in_pocket
+from handobj.geometry.body_zones import classify_wrist_zone, wrist_in_pocket
 from handobj.geometry.dual_hand_strip import build_dual_hand_strip
 from handobj.geometry.hand_roi import hand_roi
 from handobj.io.session_loader import FrameItem, SessionClip
@@ -21,6 +21,7 @@ from handobj.geometry.wrist_crop import WristHoldTracker, build_wrist_crop
 from handobj.judges import heuristic_judge, hoi_detr_judge, owlvit_judge, vlm_judge
 from handobj.quality.sharpness import laplacian_variance
 from handobj.events.infer_events import infer_session_events
+from handobj.temporal.smooth_hands import apply_hand_temporal_policy
 
 
 def _json_safe(obj: Any) -> Any:
@@ -48,6 +49,8 @@ class AnalyzedFrame:
     sharp_right: float = 0.0
     left_pocket: bool = False
     right_pocket: bool = False
+    left_wrist_zone: str = "unknown"
+    right_wrist_zone: str = "unknown"
 
 
 @dataclass
@@ -74,6 +77,9 @@ class SessionAnalysis:
                         "bbox": list(fused.obj_bbox_xyxy) if fused.obj_bbox_xyxy else None,
                     }
                 row[f"{side}_pocket"] = bool(getattr(af, f"{side}_pocket", False))
+                row[f"{side}_wrist_zone"] = str(
+                    getattr(af, f"{side}_wrist_zone", "unknown")
+                )
             out.append(row)
         return out
 
@@ -100,6 +106,7 @@ def analyze_session(
     if use_hoi_detr is not None:
         hoi_cfg = {**hoi_cfg, "enabled": use_hoi_detr}
     fuse_cfg = cfg.get("fusion") or {}
+    temporal_cfg = cfg.get("temporal") or {}
     ev_cfg = cfg.get("events") or {}
     hoi_on = bool(hoi_cfg.get("enabled", False))
 
@@ -136,8 +143,14 @@ def analyze_session(
                 continue
             h_img, w_img = bgr.shape[:2]
             kpts = fr.kpts
-            left_pocket = bool(wrist_in_pocket(kpts, "left")) if kpts is not None else False
-            right_pocket = bool(wrist_in_pocket(kpts, "right")) if kpts is not None else False
+            if kpts is not None:
+                left_pocket = bool(wrist_in_pocket(kpts, "left"))
+                right_pocket = bool(wrist_in_pocket(kpts, "right"))
+                left_wrist_zone = classify_wrist_zone(kpts, "left")
+                right_wrist_zone = classify_wrist_zone(kpts, "right")
+            else:
+                left_pocket = right_pocket = False
+                left_wrist_zone = right_wrist_zone = "unknown"
             strip_cfg = {**roi_vlm, **v_cfg}
             crop_l = crop_r = None
             if hoi_on:
@@ -160,6 +173,8 @@ def analyze_session(
                 sharp_right=laplacian_variance(bgr, r_roi),
                 left_pocket=left_pocket,
                 right_pocket=right_pocket,
+                left_wrist_zone=left_wrist_zone,
+                right_wrist_zone=right_wrist_zone,
             )
             vlm_left = vlm_right = None
             if vlm_on and vlm_dual:
@@ -234,6 +249,8 @@ def analyze_session(
         frame_reader.close()
     if progress:
         progress(n, n)
+    if hoi_on and bool(temporal_cfg.get("enabled", True)):
+        apply_hand_temporal_policy(analyzed, temporal_cfg)
     timeline = SessionAnalysis(clip=clip, frames=analyzed).timeline_dict()
     events = infer_session_events(timeline, cfg=ev_cfg)
     return SessionAnalysis(clip=clip, frames=analyzed, events=events)

@@ -2,7 +2,7 @@
 # VLM is off: Qwen 7B OOM on a shared 5090. Do not enable VLM and HOI together.
 
 loader:
-  export_fps: 3.0
+  export_fps: 6.0
   max_align_dt_ms: 70
   video_sample_fps: 6.0
 
@@ -43,7 +43,7 @@ judges:
     checkpoint: ""
     model_config: projects/configs/co_dino_vit/co_dino_5scale_vit_large_coco_with_relation_only_all_losses_custom.py
     device: cuda:0
-    score_thr: 0.3
+    score_thr: 0.35
     nms_iou: 0.5
     crop_px: 768
     min_side_px: 256
@@ -65,12 +65,23 @@ fusion:
   strict: true
   zero_shot_judge: hoi_detr
   require_owlvit_for_holding: false
-  holding_min_score: 0.30
-  empty_min_score: 0.30
+  # HOI scores sit ~0.35–0.55; 0.80 would reject almost all true positives.
+  holding_min_score: 0.45
+  empty_min_score: 0.50
   require_bbox_for_holding: true
   min_sharpness: 25.0
   pocket_override_min_score: 0.55
 
+temporal:
+  enabled: true
+  hold_confirm_frames: 2
+  hold_release_frames: 2
+  empty_confirm_frames: 2
+
 events:
   n_miss_frames: 3
   n_after_frames: 6
+  loss_zone_window_frames: 3
+  empty_confirm_after_loss: 2
+  # Timeline a 12 fps: 12 frames = 1 s. Une huecos ≤1 s (p. ej. 4 frames); parte en ~2 s (24 frames).
+  object_track_merge_gap_frames: 12

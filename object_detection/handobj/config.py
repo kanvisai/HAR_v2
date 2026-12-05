@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = ROOT / "configs" / "default.yaml"
 
 _DEFAULT: dict = {
-    "loader": {"export_fps": 3.0, "video_sample_fps": 6.0},
+    "loader": {"export_fps": 6.0, "video_sample_fps": 6.0},
     "hand_roi": {
         "min_wrist_conf": 0.35,
         "min_elbow_conf": 0.35,
@@ -55,12 +55,25 @@ _DEFAULT: dict = {
     "fusion": {
         "strict": True,
         "zero_shot_judge": "hoi_detr",
-        "holding_min_score": 0.30,
-        "empty_min_score": 0.30,
+        "holding_min_score": 0.45,
+        "empty_min_score": 0.50,
         "require_bbox_for_holding": True,
         "min_sharpness": 25.0,
     },
-    "events": {"n_miss_frames": 3, "n_after_frames": 6},
+    "temporal": {
+        "enabled": True,
+        "hold_confirm_frames": 2,
+        "hold_release_frames": 2,
+        "empty_confirm_frames": 2,
+    },
+    "events": {
+        "n_miss_frames": 3,
+        "n_after_frames": 6,
+        "loss_zone_window_frames": 3,
+        "empty_confirm_after_loss": 2,
+        # 1 s @ 12 fps
+        "object_track_merge_gap_frames": 12,
+    },
 }
 
 

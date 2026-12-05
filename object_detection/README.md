@@ -77,6 +77,27 @@ Pose comes from `poses_full.npy` (Kanvis/Triton), not YOLO11 per frame.
 
 Outputs: `outputs_handobj/hand_object_summary.json` under the session folder.
 
+## Labeled testset (HOI accuracy)
+
+JSON with `clips[]` (`path`, `actions[]` with `start`/`end` `MM:SS`, `categories`) and optional `categories[]` (see `docs/categories.json`). Only category ids **1, 2, 3, 10, 11, 12** are scored; carrito/contenedor are skipped.
+
+```bash
+cd object_detection
+
+# Background + tail -f (carga HOI_DETR_* y har/.venv automáticamente)
+./tools/run_hoi_testset_preflight.sh /path/testset.json /tmp/preflight_report.json
+./tools/run_hoi_testset_experiment.sh /path/testset.json /tmp/hoi_eval
+
+DEBUG=1 ./tools/run_hoi_testset_experiment.sh /path/testset.json /tmp/hoi_eval_debug
+
+# Foreground (manual)
+export HOI_DETR_ROOT=... HOI_DETR_CHECKPOINT=... HOI_DETR_PYTHON=...
+../har/.venv/bin/python3 tools/hoi_testset_eval.py preflight --testset /path/testset.json --out /tmp/preflight.json
+../har/.venv/bin/python3 tools/hoi_testset_eval.py run --testset /path/testset.json --out /tmp/hoi_eval --sample-fps 12,6,3 --min-coverage 0.70
+```
+
+Writes per fps: `results_fps12.csv`, `results_fps12.json`, `summary_fps12.json`, plus `run.log` and `gpu_samples.jsonl`. Default pass rule: ≥70% of sampled frames in the action window match the label. Runs **sequentially** (one GPU worker; parallel actions are not recommended).
+
 ## Config
 
 `configs/default.yaml`

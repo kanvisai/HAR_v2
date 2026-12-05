@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""
+Evalúa un testset etiquetado contra el pipeline HOI-DETR (mismo comportamiento que el visor Tk).
+
+  cd object_detection
+  ../har/.venv/bin/python3 tools/hoi_testset_eval.py preflight --testset /path/testset.json
+  ../har/.venv/bin/python3 tools/hoi_testset_eval.py run \\
+      --testset /path/testset.json --out /path/results \\
+      --sample-fps 12,6,3 --min-coverage 0.70
+
+Paralelismo: el worker HOI-DETR usa una sola GPU; ejecutar acciones en paralelo suele empeorar
+tiempo total y aumentar OOM. Este script corre en secuencial.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import csv
+import json
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from handobj.config import load_config
+from handobj.eval.testset_hoi import (
+    HOI_EVAL_CATEGORY_IDS,
+    TeeLogger,
+    GpuMonitor,
+    benchmark_one_frame_ms,
+    category_map_from_testset,
+    count_planned_frames,
+    frame_matches_category,
+    load_testset,
+    parse_time_label,
+)
+from handobj.io.session_loader import load_video_clip
+from handobj.judges import hoi_detr_judge
+from handobj.pipeline import analyze_session
+
+
+def _hoi_only_config(cfg: dict, sample_fps: float) -> dict:
+    out = copy.deepcopy(cfg)
+    judges = dict(out.get("judges") or {})
+    for name in ("heuristic", "owlvit", "vlm"):
+        j = dict(judges.get(name) or {})
+        j["enabled"] = False
+        judges[name] = j
+    hoi = dict(judges.get("hoi_detr") or {})
+    hoi["enabled"] = True
+    judges["hoi_detr"] = hoi
+    out["judges"] = judges
+    loader = dict(out.get("loader") or {})
+    loader["video_sample_fps"] = sample_fps
+    loader["export_fps"] = sample_fps
+    out["loader"] = loader
+    return out
+
+
+def _subset_clip(clip, frames):
+    return type(clip)(
+        session_id=clip.session_id,
+        session_dir=clip.session_dir,
+        frames=frames,
+        export_fps=clip.export_fps,
+        dense_poses_by_chunk=clip.dense_poses_by_chunk,
+    )
+
+
+def _frames_in_action(clip, t0_s: float, t1_s: float):
+    out = []
+    for fr in clip.frames:
+        t = fr.ts_ms / 1000.0
+        if t0_s - 1e-6 <= t <= t1_s + 1e-6:
+            out.append(fr)
+    return out
+
+
+def _aggregate_summary(rows: list[dict]) -> dict:
+    by_cat: dict[int, list[dict]] = defaultdict(list)
+    for r in rows:
+        if r.get("skipped"):
+            continue
+        by_cat[int(r["category_gt"])].append(r)
+    per_cat = {}
+    for cat, items in sorted(by_cat.items()):
+        passed = sum(1 for x in items if x.get("pass"))
+        per_cat[str(cat)] = {
+            "n_actions": len(items),
+            "n_pass": passed,
+            "accuracy": passed / len(items) if items else 0.0,
+            "mean_coverage": sum(x["coverage"] for x in items) / len(items),
+            "mean_ms_per_frame": sum(x["ms_per_frame"] for x in items) / len(items),
+        }
+    evaluated = [r for r in rows if not r.get("skipped")]
+    n_pass = sum(1 for r in evaluated if r.get("pass"))
+    return {
+        "n_actions_evaluated": len(evaluated),
+        "n_actions_skipped": sum(1 for r in rows if r.get("skipped")),
+        "n_pass": n_pass,
+        "accuracy": n_pass / len(evaluated) if evaluated else 0.0,
+        "per_category": per_cat,
+    }
+
+
+def cmd_preflight(args: argparse.Namespace) -> int:
+    testset_path = Path(args.testset).expanduser().resolve()
+    logger = TeeLogger(Path(args.log or testset_path.parent / "hoi_testset_preflight.log"))
+    try:
+        logger.log(f"Preflight testset: {testset_path}")
+        if not testset_path.is_file():
+            logger.log("ERROR: testset file not found")
+            return 1
+        data = load_testset(testset_path)
+        cat_map = category_map_from_testset(data)
+        clips = data["clips"]
+        logger.log(f"  clips: {len(clips)}")
+        logger.log(f"  category defs in file: {len(cat_map)}")
+
+        missing_paths: list[str] = []
+        missing_poses: list[str] = []
+        n_actions = 0
+        n_eval_actions = 0
+        bad_times: list[str] = []
+        unknown_cats: set[int] = set()
+
+        for i, clip in enumerate(clips):
+            p = Path(str(clip.get("path", ""))).expanduser()
+            if not p.is_file():
+                missing_paths.append(str(clip.get("path")))
+            else:
+                parent = p.parent
+                has_pose = (parent / "poses_full.npy").is_file() or any(
+                    (parent / u.name / "poses_full.npy").is_file()
+                    for u in parent.iterdir()
+                    if u.is_dir() and u.name.startswith("user_")
+                ) if parent.is_dir() else False
+                if not has_pose and parent.is_dir():
+                    try:
+                        from handobj.io.session_loader import is_triton_clip_dir
+
+                        has_pose = is_triton_clip_dir(parent)
+                    except Exception:
+                        has_pose = False
+                if not has_pose:
+                    missing_poses.append(str(p))
+
+            for j, act in enumerate(clip.get("actions") or []):
+                n_actions += 1
+                cat = int(act.get("categories", act.get("category", -1)))
+                if cat not in cat_map and cat not in unknown_cats:
+                    unknown_cats.add(cat)
+                if cat in HOI_EVAL_CATEGORY_IDS:
+                    n_eval_actions += 1
+                try:
+                    t0 = parse_time_label(act["start"])
+                    t1 = parse_time_label(act["end"])
+                    if t1 < t0:
+                        bad_times.append(f"clip[{i}] action[{j}] end<start")
+                except (KeyError, ValueError) as exc:
+                    bad_times.append(f"clip[{i}] action[{j}]: {exc}")
+
+        logger.log(f"  total actions: {n_actions}, HOI-evaluable: {n_eval_actions}")
+        if missing_paths:
+            logger.log(f"ERROR: {len(missing_paths)} missing video paths (first 3):")
+            for x in missing_paths[:3]:
+                logger.log(f"    {x}")
+        if missing_poses:
+            logger.log(f"WARN: {len(missing_poses)} videos sin poses detectables (first 3):")
+            for x in missing_poses[:3]:
+                logger.log(f"    {x}")
+        if bad_times:
+            logger.log(f"ERROR: bad action times: {bad_times[:5]}")
+        if unknown_cats:
+            logger.log(f"WARN: category ids sin entrada en 'categories': {sorted(unknown_cats)}")
+
+        cfg = load_config()
+        hoi_cfg = (cfg.get("judges") or {}).get("hoi_detr") or {}
+        hoi_ok = hoi_detr_judge.available(hoi_cfg)
+        logger.log(f"  HOI-DETR available: {hoi_ok}")
+        if not hoi_ok:
+            logger.log(f"    paths: {hoi_detr_judge.resolve_paths(hoi_cfg)}")
+
+        gpu_mon = GpuMonitor(interval_s=1.0)
+        gpu_mon.start()
+        time.sleep(1.2)
+        gpu_mon.stop()
+        gsum = gpu_mon.summary()
+        if gsum.get("n_samples"):
+            logger.log(
+                f"  GPU mem ~{gsum['mem_used_mb_mean']:.0f}/{gsum.get('mem_total_mb', 0):.0f} MB "
+                f"(util {gsum['util_gpu_pct_mean']:.0f}%)"
+            )
+        else:
+            logger.log("  WARN: nvidia-smi no disponible")
+
+        sample_fps_list = [float(x) for x in args.sample_fps.split(",")]
+        bench_path = None
+        for clip in clips:
+            p = Path(str(clip.get("path", ""))).expanduser()
+            if p.is_file():
+                bench_path = p
+                break
+
+        estimates = []
+        for fps in sample_fps_list:
+            n_act, n_skip, n_frames = count_planned_frames(
+                clips, fps, only_eval_categories=True
+            )
+            est_s = None
+            ms_pf = None
+            if bench_path and hoi_ok:
+                try:
+                    _, ms_pf = benchmark_one_frame_ms(bench_path, fps, log=logger.log)
+                    est_s = (n_frames * ms_pf) / 1000.0
+                except Exception as exc:
+                    logger.log(f"  benchmark failed @ {fps} fps: {exc}")
+            estimates.append(
+                {
+                    "sample_fps": fps,
+                    "n_eval_actions": n_act,
+                    "n_skipped_actions": n_skip,
+                    "n_frames_estimate": n_frames,
+                    "ms_per_frame_estimate": ms_pf,
+                    "wall_time_estimate_s": est_s,
+                    "wall_time_estimate_h": (est_s / 3600.0) if est_s else None,
+                }
+            )
+            logger.log(
+                f"  @ {fps} fps: ~{n_frames} frames, ~{n_act} actions "
+                + (
+                    f"→ ~{est_s/60:.1f} min ({ms_pf:.1f} ms/frame)"
+                    if est_s and ms_pf
+                    else ""
+                )
+            )
+
+        report = {
+            "testset": str(testset_path),
+            "n_clips": len(clips),
+            "n_actions": n_actions,
+            "n_eval_actions": n_eval_actions,
+            "missing_videos": len(missing_paths),
+            "missing_poses": len(missing_poses),
+            "hoi_available": hoi_ok,
+            "gpu": gsum,
+            "estimates": estimates,
+        }
+        out_path = Path(args.out).expanduser().resolve() if args.out else testset_path.parent / "preflight_report.json"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+        logger.log(f"Preflight report → {out_path}")
+
+        ok = not missing_paths and not bad_times and hoi_ok and not missing_poses
+        return 0 if ok else 2
+    finally:
+        logger.close()
+        hoi_detr_judge.shutdown()
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out).expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log_path = out_dir / "run.log"
+    logger = TeeLogger(log_path)
+    testset_path = Path(args.testset).expanduser().resolve()
+    min_coverage = float(args.min_coverage)
+    sample_fps_list = [float(x.strip()) for x in args.sample_fps.split(",") if x.strip()]
+    max_clips = int(args.debug_max_clips) if args.debug else 10**9
+    max_actions = int(args.debug_max_actions) if args.debug else 10**9
+
+    try:
+        logger.log(f"RUN testset={testset_path} out={out_dir} debug={args.debug}")
+        data = load_testset(testset_path)
+        cat_map = category_map_from_testset(data)
+        clips = data["clips"]
+        if args.debug:
+            logger.log(f"  DEBUG limits: max_clips={max_clips} max_actions={max_actions}")
+
+        gpu_log_path = out_dir / "gpu_samples.jsonl"
+        gpu_mon = GpuMonitor(interval_s=float(args.gpu_poll_s))
+        gpu_mon.start()
+
+        exit_code = 0
+        for sample_fps in sample_fps_list:
+            logger.log(f"=== sample_fps={sample_fps} ===")
+            cfg = _hoi_only_config(load_config(), sample_fps)
+            rows: list[dict] = []
+            detail_actions: list[dict] = []
+            clip_cache: dict[tuple[str, float], object] = {}
+
+            actions_done = 0
+            clips_done = 0
+
+            for ci, clip_spec in enumerate(clips):
+                if clips_done >= max_clips:
+                    break
+                vpath = Path(str(clip_spec.get("path", ""))).expanduser().resolve()
+                clip_key = (str(vpath), sample_fps)
+                try:
+                    if clip_key not in clip_cache:
+                        logger.log(f"Loading clip [{ci+1}/{len(clips)}] {vpath.name} @ {sample_fps}fps")
+                        clip_cache[clip_key] = load_video_clip(
+                            vpath, video_sample_fps=sample_fps
+                        )
+                    clip_full = clip_cache[clip_key]
+                except Exception as exc:
+                    logger.log(f"  SKIP clip load error: {exc}")
+                    exit_code = 2
+                    clips_done += 1
+                    continue
+
+                clips_done += 1
+                for ai, act in enumerate(clip_spec.get("actions") or []):
+                    if actions_done >= max_actions:
+                        break
+                    cat = int(act.get("categories", act.get("category", -1)))
+                    row_base = {
+                        "clip_path": str(vpath),
+                        "clip_index": ci,
+                        "action_index": ai,
+                        "category_gt": cat,
+                        "category_name": (cat_map.get(cat) or {}).get("name", ""),
+                        "container_gt": act.get("container"),
+                        "sample_fps": sample_fps,
+                    }
+                    if cat not in HOI_EVAL_CATEGORY_IDS:
+                        row = {
+                            **row_base,
+                            "skipped": True,
+                            "skip_reason": "category_not_hoi_evaluable",
+                            "pass": None,
+                            "coverage": None,
+                        }
+                        rows.append(row)
+                        continue
+
+                    try:
+                        t0 = parse_time_label(act["start"])
+                        t1 = parse_time_label(act["end"])
+                    except (KeyError, ValueError) as exc:
+                        rows.append(
+                            {
+                                **row_base,
+                                "skipped": True,
+                                "skip_reason": f"bad_time: {exc}",
+                            }
+                        )
+                        continue
+
+                    frames = _frames_in_action(clip_full, t0, t1)
+                    if not frames:
+                        rows.append(
+                            {
+                                **row_base,
+                                "skipped": True,
+                                "skip_reason": "no_frames_in_range",
+                                "start_s": t0,
+                                "end_s": t1,
+                            }
+                        )
+                        continue
+
+                    sub = _subset_clip(clip_full, frames)
+                    t_wall0 = time.perf_counter()
+                    try:
+                        analysis = analyze_session(
+                            sub,
+                            config=cfg,
+                            use_hoi_detr=True,
+                            use_vlm=False,
+                            use_owlvit=False,
+                        )
+                    except Exception as exc:
+                        logger.log(f"  FAIL {vpath.name} action {ai} cat={cat}: {exc}")
+                        rows.append(
+                            {
+                                **row_base,
+                                "skipped": True,
+                                "skip_reason": f"analyze_error: {exc}",
+                                "start_s": t0,
+                                "end_s": t1,
+                            }
+                        )
+                        exit_code = 2
+                        actions_done += 1
+                        continue
+                    wall_s = time.perf_counter() - t_wall0
+                    actions_done += 1
+
+                    frame_rows = []
+                    n_match = 0
+                    for af in analysis.frames:
+                        ll = af.left.label if af.left else "unknown"
+                        rr = af.right.label if af.right else "unknown"
+                        ok = frame_matches_category(ll, rr, cat)
+                        if ok:
+                            n_match += 1
+                        frame_rows.append(
+                            {
+                                "ts_s": round(af.frame.ts_ms / 1000.0, 3),
+                                "video_frame": getattr(
+                                    af.frame, "video_frame_index", af.frame.pose_index
+                                ),
+                                "left": ll,
+                                "right": rr,
+                                "match": ok,
+                            }
+                        )
+                    n_frames = len(frame_rows)
+                    coverage = n_match / n_frames if n_frames else 0.0
+                    passed = coverage >= min_coverage
+                    ms_per_frame = (wall_s * 1000.0) / max(1, n_frames)
+
+                    logger.log(
+                        f"  action clip={vpath.name} cat={cat} "
+                        f"{t0:.1f}-{t1:.1f}s frames={n_frames} "
+                        f"cov={coverage:.2%} pass={passed} "
+                        f"wall={wall_s:.2f}s ({ms_per_frame:.1f} ms/f)"
+                    )
+
+                    row = {
+                        **row_base,
+                        "skipped": False,
+                        "start_s": t0,
+                        "end_s": t1,
+                        "duration_s": t1 - t0,
+                        "n_frames": n_frames,
+                        "n_match": n_match,
+                        "coverage": coverage,
+                        "min_coverage_required": min_coverage,
+                        "pass": passed,
+                        "wall_time_s": wall_s,
+                        "ms_per_frame": ms_per_frame,
+                    }
+                    rows.append(row)
+                    detail_actions.append(
+                        {
+                            **row,
+                            "frames": frame_rows,
+                        }
+                    )
+                if actions_done >= max_actions:
+                    break
+
+            hoi_detr_judge.shutdown()
+
+            gpu_mon.stop()
+            with gpu_log_path.open("a", encoding="utf-8") as gf:
+                for s in gpu_mon.samples:
+                    gf.write(json.dumps(s.to_dict()) + "\n")
+
+            summary = _aggregate_summary(rows)
+            summary["sample_fps"] = sample_fps
+            summary["min_coverage"] = min_coverage
+            summary["gpu"] = gpu_mon.summary()
+
+            tag = f"fps{int(sample_fps) if sample_fps == int(sample_fps) else sample_fps}"
+            json_path = out_dir / f"results_{tag}.json"
+            csv_path = out_dir / f"results_{tag}.csv"
+            summary_path = out_dir / f"summary_{tag}.json"
+
+            payload = {
+                "testset": str(testset_path),
+                "sample_fps": sample_fps,
+                "min_coverage": min_coverage,
+                "summary": summary,
+                "actions": detail_actions,
+            }
+            json_path.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            summary_path.write_text(
+                json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+
+            fieldnames = [
+                "clip_path",
+                "clip_index",
+                "action_index",
+                "category_gt",
+                "category_name",
+                "skipped",
+                "skip_reason",
+                "start_s",
+                "end_s",
+                "n_frames",
+                "n_match",
+                "coverage",
+                "pass",
+                "wall_time_s",
+                "ms_per_frame",
+                "sample_fps",
+            ]
+            with csv_path.open("w", newline="", encoding="utf-8") as cf:
+                w = csv.DictWriter(cf, fieldnames=fieldnames, extrasaction="ignore")
+                w.writeheader()
+                for r in rows:
+                    w.writerow(r)
+
+            logger.log(
+                f"  accuracy @ {sample_fps}fps: {summary['accuracy']:.2%} "
+                f"({summary['n_pass']}/{summary['n_actions_evaluated']})"
+            )
+            logger.log(f"  wrote {csv_path}, {json_path}, {summary_path}")
+            gpu_mon = GpuMonitor(interval_s=float(args.gpu_poll_s))
+            gpu_mon.start()
+
+        logger.log("Done.")
+        return exit_code
+    finally:
+        try:
+            gpu_mon.stop()
+        except Exception:
+            pass
+        logger.close()
+        hoi_detr_judge.shutdown()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="HOI-DETR testset evaluation")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_pre = sub.add_parser("preflight", help="Validate testset + GPU + time estimate")
+    p_pre.add_argument("--testset", required=True, help="JSON testset path")
+    p_pre.add_argument("--out", default="", help="JSON preflight report path")
+    p_pre.add_argument("--log", default="", help="Log file path")
+    p_pre.add_argument(
+        "--sample-fps",
+        default="12,6,3",
+        help="Comma-separated fps for frame count / ETA",
+    )
+
+    p_run = sub.add_parser("run", help="Run evaluation")
+    p_run.add_argument("--testset", required=True)
+    p_run.add_argument("--out", required=True, help="Output directory")
+    p_run.add_argument(
+        "--sample-fps",
+        default="12,6,3",
+        help="Run full battery at each fps (comma-separated)",
+    )
+    p_run.add_argument(
+        "--min-coverage",
+        type=float,
+        default=0.70,
+        help="Fraction of frames that must match label (default 0.70)",
+    )
+    p_run.add_argument("--debug", action="store_true", help="Limit clips/actions")
+    p_run.add_argument("--debug-max-clips", type=int, default=2)
+    p_run.add_argument("--debug-max-actions", type=int, default=8)
+    p_run.add_argument("--gpu-poll-s", type=float, default=2.0)
+
+    args = parser.parse_args()
+    if args.command == "preflight":
+        return cmd_preflight(args)
+    if args.command == "run":
+        return cmd_run(args)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

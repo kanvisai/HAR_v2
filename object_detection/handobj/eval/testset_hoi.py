@@ -1,0 +1,285 @@
+"""Shared helpers for HOI-DETR labeled testset evaluation."""
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+# Categories HOI + reglas L/R pueden evaluar (sin carrito/contenedor).
+HOI_EVAL_CATEGORY_IDS = frozenset({1, 2, 3, 10, 11, 12})
+
+CATEGORY_EXPECT_HOLDING = frozenset({1, 2, 3})
+CATEGORY_EXPECT_EMPTY = frozenset({10, 11, 12})
+
+
+def parse_time_label(value: str) -> float:
+    """MM:SS or HH:MM:SS → seconds (float)."""
+    s = str(value).strip()
+    parts = s.split(":")
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + float(parts[1])
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    raise ValueError(f"Invalid time label: {value!r}")
+
+
+def load_testset(path: Path) -> dict[str, Any]:
+    data = json.loads(path.expanduser().read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Testset root must be a JSON object")
+    if "clips" not in data or not isinstance(data["clips"], list):
+        raise ValueError("Testset must contain a 'clips' array")
+    return data
+
+
+def category_map_from_testset(data: dict) -> dict[int, dict]:
+    cats = data.get("categories")
+    if isinstance(cats, list):
+        return {int(c["id"]): c for c in cats if "id" in c}
+    return {}
+
+
+def frame_matches_category(
+    left_label: str | None,
+    right_label: str | None,
+    category_id: int,
+) -> bool:
+    ll = left_label or "unknown"
+    rr = right_label or "unknown"
+    if category_id == 1:
+        return ll == "holding"
+    if category_id == 2:
+        return rr == "holding"
+    if category_id == 10:
+        return ll == "empty"
+    if category_id == 11:
+        return rr == "empty"
+    if category_id == 3:
+        return ll == "holding" and rr == "holding"
+    if category_id == 12:
+        return ll == "empty" and rr == "empty"
+    return False
+
+
+@dataclass
+class GpuSample:
+    ts: float
+    gpu_index: int
+    mem_used_mb: float
+    mem_total_mb: float
+    util_gpu_pct: float
+    util_mem_pct: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ts": self.ts,
+            "gpu_index": self.gpu_index,
+            "mem_used_mb": self.mem_used_mb,
+            "mem_total_mb": self.mem_total_mb,
+            "util_gpu_pct": self.util_gpu_pct,
+            "util_mem_pct": self.util_mem_pct,
+        }
+
+
+class GpuMonitor:
+    """Poll nvidia-smi in a background thread."""
+
+    def __init__(self, interval_s: float = 2.0, gpu_index: int = 0) -> None:
+        self.interval_s = interval_s
+        self.gpu_index = gpu_index
+        self.samples: list[GpuSample] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _poll_once(self) -> GpuSample | None:
+        cmd = [
+            "nvidia-smi",
+            f"--id={self.gpu_index}",
+            "--query-gpu=memory.used,memory.total,utilization.gpu,utilization.memory",
+            "--format=csv,noheader,nounits",
+        ]
+        try:
+            out = subprocess.check_output(cmd, text=True, timeout=10).strip()
+        except (subprocess.SubprocessError, FileNotFoundError):
+            return None
+        line = out.splitlines()[0]
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 4:
+            return None
+        return GpuSample(
+            ts=time.time(),
+            gpu_index=self.gpu_index,
+            mem_used_mb=float(parts[0]),
+            mem_total_mb=float(parts[1]),
+            util_gpu_pct=float(parts[2]),
+            util_mem_pct=float(parts[3]),
+        )
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            sample = self._poll_once()
+            if sample is not None:
+                self.samples.append(sample)
+            self._stop.wait(self.interval_s)
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=self.interval_s + 5)
+            self._thread = None
+
+    def summary(self) -> dict[str, Any]:
+        if not self.samples:
+            return {"n_samples": 0}
+        used = [s.mem_used_mb for s in self.samples]
+        util = [s.util_gpu_pct for s in self.samples]
+        return {
+            "n_samples": len(self.samples),
+            "mem_used_mb_mean": sum(used) / len(used),
+            "mem_used_mb_max": max(used),
+            "util_gpu_pct_mean": sum(util) / len(util),
+            "util_gpu_pct_max": max(util),
+        }
+
+
+class TeeLogger:
+    def __init__(self, log_path: Path) -> None:
+        self.log_path = log_path
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = log_path.open("a", encoding="utf-8")
+
+    def log(self, msg: str) -> None:
+        line = msg.rstrip()
+        print(line, flush=True)
+        self._file.write(line + "\n")
+        self._file.flush()
+
+    def close(self) -> None:
+        self._file.close()
+
+
+def count_planned_frames(
+    clips: list[dict],
+    sample_fps: float,
+    *,
+    only_eval_categories: bool = True,
+) -> tuple[int, int, int]:
+    """Returns (n_actions, n_skipped_actions, n_frames_estimate)."""
+    import cv2
+
+    n_actions = 0
+    n_skip = 0
+    n_frames = 0
+    for clip in clips:
+        path = Path(str(clip.get("path", ""))).expanduser()
+        if not path.is_file():
+            continue
+        cap = cv2.VideoCapture(str(path))
+        if not cap.isOpened():
+            cap.release()
+            continue
+        fps = float(cap.get(cv2.CAP_PROP_FPS)) or 12.0
+        n_vid = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+        cap.release()
+        for act in clip.get("actions") or []:
+            cat = int(act.get("categories", act.get("category", -1)))
+            if only_eval_categories and cat not in HOI_EVAL_CATEGORY_IDS:
+                n_skip += 1
+                continue
+            try:
+                t0 = parse_time_label(act["start"])
+                t1 = parse_time_label(act["end"])
+            except (KeyError, ValueError):
+                n_skip += 1
+                continue
+            if t1 < t0:
+                n_skip += 1
+                continue
+            n_actions += 1
+            from handobj.io.session_loader import subsample_video_frame_indices
+
+            i0 = max(0, int(t0 * fps))
+            i1 = min(n_vid - 1, int(t1 * fps)) if n_vid else 0
+            if i1 < i0:
+                continue
+            idxs = subsample_video_frame_indices(i1 - i0 + 1, fps, sample_fps=sample_fps)
+            n_frames += len(idxs)
+    return n_actions, n_skip, n_frames
+
+
+def benchmark_one_frame_ms(
+    video_path: Path,
+    sample_fps: float,
+    *,
+    log: Callable[[str], None] | None = None,
+) -> tuple[float, float]:
+    """
+    Warmup + timed analyze on ~1 frame. Returns (warmup_ms, steady_ms_per_frame).
+    Uses second inference pass if first is much slower (model load).
+    """
+    from handobj.config import load_config
+    from handobj.io.session_loader import load_video_clip
+    from handobj.judges import hoi_detr_judge
+    from handobj.pipeline import analyze_session
+
+    video_path = video_path.expanduser().resolve()
+    clip = load_video_clip(video_path, video_sample_fps=sample_fps)
+    if not clip.frames:
+        raise RuntimeError(f"No frames loaded for {video_path}")
+    sub = clip.frames[: min(3, len(clip.frames))]
+    clip_sub = type(clip)(
+        session_id=clip.session_id,
+        session_dir=clip.session_dir,
+        frames=sub,
+        export_fps=clip.export_fps,
+        dense_poses_by_chunk=clip.dense_poses_by_chunk,
+    )
+    cfg = load_config()
+    cfg = _hoi_only_config(cfg)
+
+    t0 = time.perf_counter()
+    analyze_session(clip_sub, config=cfg, use_hoi_detr=True, use_vlm=False, use_owlvit=False)
+    first_ms = (time.perf_counter() - t0) * 1000.0
+
+    t1 = time.perf_counter()
+    analyze_session(clip_sub, config=cfg, use_hoi_detr=True, use_vlm=False, use_owlvit=False)
+    second_ms = (time.perf_counter() - t1) * 1000.0
+
+    per_frame_1 = first_ms / max(1, len(sub))
+    per_frame_2 = second_ms / max(1, len(sub))
+    steady = per_frame_2
+    if log:
+        log(
+            f"  benchmark {video_path.name}: warmup_total={first_ms:.0f}ms "
+            f"second_pass={second_ms:.0f}ms (~{steady:.1f} ms/frame @ {len(sub)} frames)"
+        )
+    hoi_detr_judge.shutdown()
+    return per_frame_1, steady
+
+
+def _hoi_only_config(cfg: dict) -> dict:
+    import copy
+
+    out = copy.deepcopy(cfg)
+    judges = dict(out.get("judges") or {})
+    for name in ("heuristic", "owlvit", "vlm"):
+        j = dict(judges.get(name) or {})
+        j["enabled"] = False
+        judges[name] = j
+    hoi = dict(judges.get("hoi_detr") or {})
+    hoi["enabled"] = True
+    judges["hoi_detr"] = hoi
+    out["judges"] = judges
+    loader = dict(out.get("loader") or {})
+    out["loader"] = loader
+    return out

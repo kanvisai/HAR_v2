@@ -15,6 +15,10 @@ _REASON_ES: dict[str, str] = {
     "owlvit_empty_strict": "OWL: mano vacía (umbral alto)",
     "zero_shot_holding_strict": "HOI-DETR/VLM/OWL con umbral alto",
     "zero_shot_empty_strict": "HOI-DETR/VLM/OWL: mano vacía (umbral alto)",
+    "holding_pending_confirmation": "Objeto en 1 frame — esperando confirmación temporal",
+    "empty_pending_confirmation": "Vacía en 1 frame — esperando confirmación temporal",
+    "temporal_hold_confirmed": "Objeto confirmado (2+ frames @ 6 fps)",
+    "temporal_empty_confirmed": "Mano vacía confirmada (2+ frames @ 6 fps)",
 }
 
 
