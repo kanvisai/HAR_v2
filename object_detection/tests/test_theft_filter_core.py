@@ -1,0 +1,160 @@
+"""Synthetic timelines for the theft-candidate filter. No GPU."""
+from theft_filter.config import FilterConfig
+from theft_filter.core import ApproachEvent, HarView, Obs, decide
+
+
+def _frames(labels: str, fps: float, *, t0: float = 0.0, on_body: bool = False, e: float = 0.9):
+    slot = 1.0 / fps
+    out = []
+    for i, ch in enumerate(labels):
+        y = {"H": "H", "E": "E", "U": "U"}[ch]
+        out.append(Obs(t0 + i * slot, slot, y, 0.0 if y == "U" else e, on_body and y == "E"))
+    return out
+
+
+def _har_approach():
+    return HarView(
+        state="approach",
+        events=[ApproachEvent("right", 0.2, 2.5)],
+        wrist_coverage=1.0,
+    )
+
+
+def test_pocket_empty_is_tentative_theft_at_both_rates():
+    cfg = FilterConfig()
+    for fps, hold_n, empty_n in ((6, 6, 4), (3, 3, 2)):
+        labels = "H" * hold_n + "E" * empty_n + "E" * hold_n
+        result = decide(
+            left=_frames("E" * len(labels), fps),
+            right=_frames(labels, fps, on_body=True),
+            t0=0.0,
+            t1=len(labels) / fps,
+            har=_har_approach(),
+            cfg=cfg,
+            next_status="session_ended",
+            export_fps=fps,
+            chunk_id=f"chunk_{fps}",
+        )
+        assert result["verdict"] == "tentative_theft", result
+        assert result["event"]["release_zone"] == "at_body"
+        assert result["confidence"] > 0.5
+
+
+def test_return_on_one_hand_keeps_the_other():
+    cfg = FilterConfig()
+    fps = 6.0
+    # both release after 1s hold + 0.67s empty, then left holds again in the next second
+    left_alarm = _frames("H" * 6 + "E" * 6, fps)
+    right_alarm = _frames("H" * 6 + "E" * 6, fps, on_body=True)
+    t1 = 12 / fps
+    left_next = _frames("H" * 6, fps, t0=t1)
+    right_next = _frames("E" * 6, fps, t0=t1, on_body=True)
+    result = decide(
+        left=left_alarm,
+        right=right_alarm,
+        t0=0.0,
+        t1=t1,
+        har=_har_approach(),
+        cfg=cfg,
+        next_left=left_next,
+        next_right=right_next,
+        next_status="ready",
+        export_fps=fps,
+    )
+    assert result["verdict"] == "tentative_theft", result
+    assert "other_hand_returned_holding" in result["limitations"]
+    assert result["event"]["hand"] == "right"
+
+
+def test_same_hand_return_is_false_positive():
+    cfg = FilterConfig()
+    fps = 6.0
+    alarm = _frames("H" * 6 + "E" * 6, fps)
+    t1 = 12 / fps
+    nxt = _frames("H" * 6, fps, t0=t1)
+    result = decide(
+        left=_frames("E" * 12, fps),
+        right=alarm,
+        t0=0.0,
+        t1=t1,
+        har=_har_approach(),
+        cfg=cfg,
+        next_left=_frames("E" * 6, fps, t0=t1),
+        next_right=nxt,
+        next_status="ready",
+        export_fps=fps,
+    )
+    assert result["verdict"] == "false_positive", result
+    assert result["reason"] == "holding_returns_next_chunk"
+
+
+def test_flicker_does_not_release():
+    cfg = FilterConfig()
+    fps = 6.0
+    labels = "HHHEHHHHHHHHHH"  # one empty frame inside holding, chunk >= 2 s
+    result = decide(
+        left=_frames("E" * len(labels), fps),
+        right=_frames(labels, fps),
+        t0=0.0,
+        t1=len(labels) / fps,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+    )
+    assert result["verdict"] == "false_positive", result
+    assert result["reason"] == "still_holding"
+
+
+def test_wrists_not_visible_stays_indeterminate():
+    cfg = FilterConfig()
+    fps = 6.0
+    labels = "H" * 8 + "U" * 10
+    result = decide(
+        left=_frames("E" * len(labels), fps),
+        right=_frames(labels, fps),
+        t0=0.0,
+        t1=len(labels) / fps,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+    )
+    assert result["verdict"] == "indeterminate"
+    assert result["reason"] == "wrists_not_visible"
+    assert result.get("policy_fp_candidate") is True
+    assert "confidence" not in result
+
+
+def test_no_approach_shelf_return_is_false_positive():
+    cfg = FilterConfig()
+    fps = 6.0
+    labels = "H" * 6 + "E" * 8
+    result = decide(
+        left=_frames("E" * len(labels), fps),
+        right=_frames(labels, fps),
+        t0=0.0,
+        t1=len(labels) / fps,
+        har=HarView(state="no_approach", wrist_coverage=1.0),
+        cfg=cfg,
+        next_status="not_needed",
+        export_fps=fps,
+    )
+    assert result["verdict"] == "false_positive"
+    assert result["reason"] == "no_body_approach"
+
+
+def test_short_chunk_is_indeterminate():
+    cfg = FilterConfig()
+    labels = "HE"
+    result = decide(
+        left=_frames("EE", 6),
+        right=_frames(labels, 6),
+        t0=0.0,
+        t1=2 / 6,
+        har=_har_approach(),
+        cfg=cfg,
+        export_fps=6,
+    )
+    assert result["verdict"] == "indeterminate"
+    assert result["reason"] == "insufficient_duration"

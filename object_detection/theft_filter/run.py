@@ -1,0 +1,255 @@
+"""Run the filter on a Kanvis chunk directory (frames/ + poses_full.npy)."""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from theft_filter.config import FilterConfig
+from theft_filter.core import ApproachEvent, HarView, Obs, decide, gate_label
+
+
+def resolve_chunk_dir(path: Path) -> Path:
+    path = path.expanduser().resolve()
+    if (path / "poses_full.npy").is_file() and (path / "frames").is_dir():
+        return path
+    raise FileNotFoundError(
+        f"{path} is not a chunk folder (expected frames/ and poses_full.npy)"
+    )
+
+
+def sibling_next_chunk(chunk_dir: Path) -> Path | None:
+    match = re.search(r"(\d+)$", chunk_dir.name)
+    if not match:
+        return None
+    nxt = int(match.group(1)) + 1
+    width = len(match.group(1))
+    name = chunk_dir.name[: match.start(1)] + f"{nxt:0{width}d}"
+    cand = chunk_dir.parent / name
+    if (cand / "poses_full.npy").is_file() and (cand / "frames").is_dir():
+        return cand
+    return None
+
+
+def load_har(chunk_dir: Path, har_json: Path | None) -> HarView:
+    if har_json is not None:
+        data = json.loads(har_json.expanduser().read_text(encoding="utf-8"))
+        return _har_from_json(data, source="har_v3")
+    har_root = Path(__file__).resolve().parents[2] / "har"
+    if str(har_root) not in sys.path:
+        sys.path.insert(0, str(har_root))
+    try:
+        from har_v3_export import har_v3_chunk_report
+
+        data = har_v3_chunk_report(chunk_dir)
+    except Exception:
+        return HarView(state="unavailable", source="none")
+    return _har_from_json(data, source="har_v3")
+
+
+def _har_from_json(data: dict, *, source: str) -> HarView:
+    raw = data.get("har_v3", "none")
+    if raw in ("none", None, [], ""):
+        return HarView(state="no_approach", source=source, wrist_coverage=1.0)
+    events = []
+    for ev in raw:
+        events.append(
+            ApproachEvent(
+                hand=str(ev.get("hand") or "right"),
+                start_s=float(ev.get("from_s") or ev.get("start_s") or 0.0),
+                end_s=float(ev.get("to_s") or ev.get("end_s") or 0.0),
+            )
+        )
+    return HarView(state="approach", events=events, source=source, wrist_coverage=1.0)
+
+
+def align_approaches(har: HarView, t0: float, t1: float) -> HarView:
+    if not har.events:
+        return har
+    overlaps = any(not (ev.end_s < t0 or ev.start_s > t1) for ev in har.events)
+    if overlaps:
+        return har
+    shifted = [
+        ApproachEvent(ev.hand, ev.start_s + t0, ev.end_s + t0) for ev in har.events
+    ]
+    return HarView(
+        state=har.state,
+        events=shifted,
+        wrist_coverage=har.wrist_coverage,
+        source=har.source,
+    )
+
+
+def _obs_from_analysis(analysis, cfg: FilterConfig, *, label_only: bool) -> tuple[list[Obs], list[Obs]]:
+    from handobj.geometry.body_zones import classify_wrist_zone
+    import numpy as np
+
+    slot = 1.0 / max(float(analysis.clip.export_fps), 1e-6)
+    left: list[Obs] = []
+    right: list[Obs] = []
+    for af in analysis.frames:
+        t = float(af.frame.ts_ms) / 1000.0
+        for side, bucket in (("left", left), ("right", right)):
+            fused = getattr(af, side, None)
+            label = (fused.label if fused is not None else None) or "unknown"
+            score = float(getattr(fused, "score", 0.0) or 0.0)
+            kpts = af.frame.kpts
+            on_body = False
+            vis = None
+            if kpts is not None:
+                zone = classify_wrist_zone(kpts, side)
+                on_body = zone not in ("free", "unknown")
+                idx = 4 if side == "left" else 5
+                if np.isfinite(kpts[idx, 2]):
+                    vis = float(kpts[idx, 2])
+            if label == "holding":
+                y, ev = gate_label(
+                    "holding", p_hold=score, vis=vis, cfg=cfg, label_only=label_only
+                )
+            elif label == "empty":
+                y, ev = gate_label(
+                    "empty",
+                    p_hold=0.0,
+                    vis=max(score, vis or 0.0),
+                    cfg=cfg,
+                    label_only=label_only,
+                )
+            else:
+                y, ev = "U", 0.0
+            bucket.append(Obs(t=t, slot=slot, y=y, e=ev, on_body=on_body))
+    return left, right
+
+
+def _analyze(clip, cfg_yaml: dict):
+    from handobj.pipeline import analyze_session
+
+    return analyze_session(
+        clip,
+        config=cfg_yaml,
+        use_hoi_detr=True,
+        use_vlm=False,
+        use_owlvit=False,
+    )
+
+
+def _hoi_config() -> dict:
+    from handobj.config import load_config
+
+    cfg = deepcopy(load_config())
+    cfg.setdefault("temporal", {})["enabled"] = False
+    cfg.setdefault("practical_trace", {})["enabled"] = False
+    cfg.setdefault("judges", {}).setdefault("hoi_detr", {})["enabled"] = True
+    cfg.setdefault("judges", {}).setdefault("vlm", {})["enabled"] = False
+    cfg.setdefault("judges", {}).setdefault("owlvit", {})["enabled"] = False
+    return cfg
+
+
+def run_chunk(
+    chunk_dir: Path,
+    *,
+    next_chunk_dir: Path | None = None,
+    next_status: str | None = None,
+    har_json: Path | None = None,
+    cfg: FilterConfig | None = None,
+    label_only: bool = False,
+) -> dict[str, Any]:
+    """Evaluate one alarm chunk. HOI runs here; the verdict itself is pure."""
+    cfg = cfg or FilterConfig()
+    chunk_dir = resolve_chunk_dir(chunk_dir)
+    from handobj.io.session_loader import load_session
+
+    session_dir = chunk_dir.parent
+    try:
+        alarm_clip = load_session(session_dir, only_chunk=chunk_dir.name, video_sample_fps=None)
+    except Exception as exc:
+        return _fail(chunk_dir.name, "input_invalid", str(exc), exit_code=10)
+    if not alarm_clip.frames:
+        return _fail(chunk_dir.name, "input_invalid", "no frames in chunk", exit_code=10)
+
+    hoi_cfg = _hoi_config()
+    try:
+        alarm_analysis = _analyze(alarm_clip, hoi_cfg)
+    except Exception as exc:
+        return _fail(chunk_dir.name, "hoi_failed", str(exc), exit_code=20)
+
+    left, right = _obs_from_analysis(alarm_analysis, cfg, label_only=label_only)
+    if not left:
+        return _fail(chunk_dir.name, "input_invalid", "no observations", exit_code=10)
+    t0 = left[0].t
+    t1 = left[-1].t + left[-1].slot
+    fps = float(alarm_clip.export_fps)
+
+    har = align_approaches(load_har(chunk_dir, har_json), t0, t1)
+
+    status = next_status or "auto"
+    next_dir = next_chunk_dir
+    if status == "auto":
+        found = sibling_next_chunk(chunk_dir)
+        if found is not None:
+            next_dir = found
+            status = "ready"
+        else:
+            status = "not_ready"
+    elif next_dir is not None and status in (None, "ready"):
+        status = "ready"
+
+    next_left: list[Obs] | None = None
+    next_right: list[Obs] | None = None
+    if status == "ready" and next_dir is not None:
+        try:
+            nxt = resolve_chunk_dir(next_dir)
+            next_clip = load_session(nxt.parent, only_chunk=nxt.name, video_sample_fps=None)
+            next_analysis = _analyze(next_clip, hoi_cfg)
+            nl, nr = _obs_from_analysis(next_analysis, cfg, label_only=label_only)
+            cap = t1 + cfg.unseen_resolve_window_s + cfg.empty_confirm_s
+            margin = 0.5 / max(fps, 1e-6)
+            next_left = [o for o in nl if o.t > t1 - margin and o.t < cap]
+            next_right = [o for o in nr if o.t > t1 - margin and o.t < cap]
+        except Exception:
+            status = "invalid"
+            next_left = next_right = None
+
+    # If neither hand will need lookahead, status is rewritten inside decide only when needed.
+    # Passing not_ready when no sibling exists is correct if a transition needs the next chunk.
+    if status == "not_ready" and next_dir is None and next_status is None:
+        pass
+
+    result = decide(
+        left=left,
+        right=right,
+        t0=t0,
+        t1=t1,
+        har=har,
+        cfg=cfg,
+        next_left=next_left,
+        next_right=next_right,
+        next_status=status if status != "auto" else "not_ready",
+        export_fps=fps,
+        chunk_id=chunk_dir.name,
+        label_only=label_only,
+    )
+    result["alarm_window"] = {
+        "start_s": round(t0, 3),
+        "end_s": round(t1, 3),
+        "frames": len(left),
+    }
+    result["exit_code"] = 0
+    return result
+
+
+def _fail(chunk_id: str, reason: str, message: str, *, exit_code: int) -> dict[str, Any]:
+    return {
+        "schema_version": "1.0",
+        "filter": "theft_candidate_hoi_har_v3",
+        "chunk_id": chunk_id,
+        "verdict": "indeterminate",
+        "final": True,
+        "reason": reason,
+        "needs_next_chunk": False,
+        "limitations": ["hoi_does_not_track_object_identity", "confidence_not_calibrated"],
+        "error": {"code": reason, "message": message, "retryable": reason == "hoi_failed"},
+        "exit_code": exit_code,
+    }
