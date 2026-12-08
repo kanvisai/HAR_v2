@@ -90,6 +90,12 @@ temporal:
   hold_release_frames: 2
   empty_confirm_frames: 2
 
+# Traza registrable (~1 Hz): 2 s con evidencia holding → objeto; 2 s sin holding → libre.
+practical_trace:
+  enabled: true
+  hold_confirm_seconds: 2
+  release_seconds: 2
+
 events:
   n_miss_frames: 3
   n_after_frames: 6

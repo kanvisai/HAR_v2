@@ -21,6 +21,7 @@ DEFAULT_MIN_EVALUABLE_FRAMES = 3
 # Acción: fracción de segundos (dentro de la ventana) con ≥1 frame evaluable acertado.
 DEFAULT_MIN_PRESENCE_SEC_RATE = 0.50
 DEFAULT_MIN_PRESENCE_SECONDS = 1
+DEFAULT_MIN_TRACE_OVERLAP = 0.45
 
 CATEGORY_EXPECT_HOLDING = frozenset({1, 2, 3})
 CATEGORY_EXPECT_EMPTY = frozenset({10, 11, 12})
@@ -183,6 +184,8 @@ def resolve_action_pass(
     n_seconds_with_match: int = 0,
     min_presence_sec_rate: float = DEFAULT_MIN_PRESENCE_SEC_RATE,
     min_presence_seconds: int = DEFAULT_MIN_PRESENCE_SECONDS,
+    pass_trace: bool = False,
+    trace_overlap: float = 0.0,
 ) -> dict[str, float | int | bool | str]:
     """
     Criterio de pass para la batería.
@@ -190,6 +193,7 @@ def resolve_action_pass(
     ``evaluable``: % de frames evaluables que aciertan (recomendado vs unknown).
     ``presence``: ≥1 acierto evaluable por segundo en X% de los segundos de la acción
                   (alineado con "¿llevaba objeto en esa ventana?").
+    ``trace``: traza práctica (2 s confirmar objeto, 2 s sin ver → libre); solape con GT.
     ``all``: todos los frames muestreados (penaliza mucho unknown / pose).
     """
     metric = (pass_metric or DEFAULT_PASS_METRIC).strip().lower()
@@ -206,6 +210,9 @@ def resolve_action_pass(
     elif metric == "presence":
         primary = pass_presence
         basis = "presence"
+    elif metric == "trace":
+        primary = bool(pass_trace)
+        basis = "trace"
     else:
         primary = pass_eval
         basis = "evaluable" if eval_ok else "evaluable_insufficient"
@@ -214,6 +221,7 @@ def resolve_action_pass(
         "pass_all_frames": pass_all,
         "pass_evaluable": pass_eval,
         "pass_presence": pass_presence,
+        "pass_trace": bool(pass_trace),
         "pass_basis": basis,
         "evaluable_sufficient": eval_ok,
     }

@@ -76,6 +76,11 @@ _DEFAULT: dict = {
         "hold_release_frames": 2,
         "empty_confirm_frames": 2,
     },
+    "practical_trace": {
+        "enabled": True,
+        "hold_confirm_seconds": 2,
+        "release_seconds": 2,
+    },
     "events": {
         "n_miss_frames": 3,
         "n_after_frames": 6,

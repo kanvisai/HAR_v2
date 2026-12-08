@@ -32,6 +32,7 @@ from handobj.eval.testset_hoi import (
     DEFAULT_MIN_EVALUABLE_FRAMES,
     DEFAULT_MIN_PRESENCE_SEC_RATE,
     DEFAULT_MIN_PRESENCE_SECONDS,
+    DEFAULT_MIN_TRACE_OVERLAP,
     DEFAULT_PASS_METRIC,
     HOI_EVAL_CATEGORY_IDS,
     TeeLogger,
@@ -55,6 +56,10 @@ from handobj.eval.testset_hoi import (
     resolve_action_pass,
 )
 from handobj.io.session_loader import load_video_clip
+from handobj.temporal.practical_trace import (
+    action_trace_pass_stats,
+    infer_session_practical_trace,
+)
 from handobj.judges import hoi_detr_judge
 from handobj.io.pose_yolo26 import cache_paths_for_video, yolo_pose_available
 from handobj.io.yolo_weights import ensure_yolo_pose_assets
@@ -471,6 +476,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     min_presence_seconds = int(
         getattr(args, "min_presence_seconds", DEFAULT_MIN_PRESENCE_SECONDS)
     )
+    min_trace_overlap = float(
+        getattr(args, "min_trace_overlap", DEFAULT_MIN_TRACE_OVERLAP)
+    )
     sample_fps_list = [float(x.strip()) for x in args.sample_fps.split(",") if x.strip()]
     max_clips = int(args.debug_max_clips) if args.debug else 10**9
     max_actions = int(args.debug_max_actions) if args.debug else 10**9
@@ -488,6 +496,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             logger.log(f"  DEBUG limits: max_clips={max_clips} max_actions={max_actions}")
 
         base_cfg = _merge_pose_cli(load_config(), args)
+        ptrace_cfg = dict(base_cfg.get("practical_trace") or {})
         yolo_ok, yolo_msg = yolo_pose_available(base_cfg.get("pose_infer") or {})
         logger.log(f"  YOLO pose: {yolo_ok} ({yolo_msg})")
 
@@ -683,6 +692,16 @@ def cmd_run(args: argparse.Namespace) -> int:
                         start_s=t0,
                         end_s=t1,
                     )
+                    trace_segs = infer_session_practical_trace(
+                        analysis.frames, ptrace_cfg
+                    )
+                    trace_stats = action_trace_pass_stats(
+                        trace_segs,
+                        category_id=cat,
+                        start_s=t0,
+                        end_s=t1,
+                        min_overlap=min_trace_overlap,
+                    )
                     n_match = int(cov_stats["n_match"])
                     coverage = float(cov_stats["coverage_all_frames"])
                     coverage_ev = float(cov_stats["coverage_evaluable"])
@@ -701,11 +720,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                         n_seconds_with_match=n_sec_match,
                         min_presence_sec_rate=min_presence_sec_rate,
                         min_presence_seconds=min_presence_seconds,
+                        pass_trace=bool(trace_stats["pass_trace"]),
+                        trace_overlap=float(trace_stats["trace_overlap"]),
                     )
                     passed = bool(pass_info["pass"])
                     passed_all = bool(pass_info["pass_all_frames"])
                     passed_evaluable = bool(pass_info["pass_evaluable"])
                     passed_presence = bool(pass_info["pass_presence"])
+                    passed_trace = bool(pass_info["pass_trace"])
                     pass_basis = str(pass_info["pass_basis"])
                     passed_strict_70 = coverage >= DEFAULT_EVAL_MIN_COVERAGE_STRICT
                     passed_relaxed_50 = coverage >= DEFAULT_EVAL_MIN_COVERAGE
@@ -724,6 +746,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         f"cov={coverage:.2%} cov_eval={coverage_ev:.2%} "
                         f"(n_eval={n_evaluable}) "
                         f"presence={n_sec_match}/{n_action_sec}s ({presence_rate:.0%}) "
+                        f"trace_ov={float(trace_stats['trace_overlap']):.0%} "
                         f"pass={passed} ({pass_basis}) pass_all={passed_all} "
                         f"wall={wall_s:.2f}s ({ms_per_frame:.1f} ms/f)"
                     )
@@ -766,6 +789,16 @@ def cmd_run(args: argparse.Namespace) -> int:
                         "pass_all_frames": passed_all,
                         "pass_evaluable": passed_evaluable,
                         "pass_presence": passed_presence,
+                        "trace_overlap": float(trace_stats["trace_overlap"]),
+                        "trace_overlap_wrong": float(
+                            trace_stats["trace_overlap_wrong"]
+                        ),
+                        "trace_detail": str(trace_stats["trace_detail"]),
+                        "pass_trace": passed_trace,
+                        "practical_trace_json": json.dumps(
+                            [s.to_dict() for s in trace_segs],
+                            ensure_ascii=False,
+                        ),
                         "pass_strict_70": passed_strict_70,
                         "pass_default_50": passed_relaxed_50,
                         "wall_time_s": wall_s,
@@ -812,6 +845,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             summary["min_evaluable_frames"] = min_evaluable_frames
             summary["min_presence_sec_rate"] = min_presence_sec_rate
             summary["min_presence_seconds"] = min_presence_seconds
+            summary["min_trace_overlap"] = min_trace_overlap
             summary["gpu"] = gpu_mon.summary()
 
             tag = f"fps{int(sample_fps) if sample_fps == int(sample_fps) else sample_fps}"
@@ -963,13 +997,20 @@ def main() -> int:
     )
     p_run.add_argument(
         "--pass-metric",
-        choices=("evaluable", "presence", "all"),
+        choices=("evaluable", "presence", "trace", "all"),
         default=DEFAULT_PASS_METRIC,
         help=(
             "evaluable=% aciertos en frames evaluables; "
             "presence=≥1 acierto/s en X%% de segundos de la acción; "
+            "trace=traza 2s confirm / 2s release vs ventana GT; "
             "all=penaliza unknown."
         ),
+    )
+    p_run.add_argument(
+        "--min-trace-overlap",
+        type=float,
+        default=DEFAULT_MIN_TRACE_OVERLAP,
+        help="Con pass-metric=trace: fracción de la ventana cubierta por el estado comprometido",
     )
     p_run.add_argument(
         "--min-evaluable-frames",

@@ -21,6 +21,7 @@ from handobj.geometry.wrist_crop import WristHoldTracker, build_wrist_crop
 from handobj.judges import heuristic_judge, hoi_detr_judge, owlvit_judge, vlm_judge
 from handobj.quality.sharpness import laplacian_variance
 from handobj.events.infer_events import infer_session_events
+from handobj.temporal.practical_trace import infer_session_practical_trace
 from handobj.temporal.smooth_hands import apply_hand_temporal_policy
 
 
@@ -58,6 +59,7 @@ class SessionAnalysis:
     clip: SessionClip
     frames: list[AnalyzedFrame] = field(default_factory=list)
     events: list = field(default_factory=list)
+    practical_trace: list = field(default_factory=list)
 
     def timeline_dict(self) -> list[dict]:
         out = []
@@ -107,6 +109,7 @@ def analyze_session(
         hoi_cfg = {**hoi_cfg, "enabled": use_hoi_detr}
     fuse_cfg = cfg.get("fusion") or {}
     temporal_cfg = cfg.get("temporal") or {}
+    ptrace_cfg = cfg.get("practical_trace") or {}
     ev_cfg = cfg.get("events") or {}
     hoi_on = bool(hoi_cfg.get("enabled", False))
 
@@ -253,7 +256,15 @@ def analyze_session(
         apply_hand_temporal_policy(analyzed, temporal_cfg)
     timeline = SessionAnalysis(clip=clip, frames=analyzed).timeline_dict()
     events = infer_session_events(timeline, cfg=ev_cfg)
-    return SessionAnalysis(clip=clip, frames=analyzed, events=events)
+    ptrace = []
+    if bool(ptrace_cfg.get("enabled", True)):
+        ptrace = infer_session_practical_trace(analyzed, ptrace_cfg)
+    return SessionAnalysis(
+        clip=clip,
+        frames=analyzed,
+        events=events,
+        practical_trace=ptrace,
+    )
 
 
 def export_json(analysis: SessionAnalysis, out_dir: Path) -> Path:
@@ -265,6 +276,7 @@ def export_json(analysis: SessionAnalysis, out_dir: Path) -> Path:
         "export_fps": analysis.clip.export_fps,
         "timeline": analysis.timeline_dict(),
         "events": [asdict(e) for e in analysis.events],
+        "practical_trace": [s.to_dict() for s in analysis.practical_trace],
     }
     path.write_text(
         json.dumps(_json_safe(payload), indent=2, ensure_ascii=False),
