@@ -6,7 +6,9 @@
 #   DEBUG=1 ./tools/run_hoi_testset_experiment.sh ...   # --debug límites por defecto
 #
 # Variables opcionales:
-#   SAMPLE_FPS=12,6,3   MIN_COVERAGE=0.70
+#   SAMPLE_FPS=12,6,3   MIN_COVERAGE=0.50
+#   PASS_METRIC=evaluable|presence|all   MIN_EVALUABLE_FRAMES=3
+#   MIN_PRESENCE_SEC_RATE=0.5   MIN_PRESENCE_SECONDS=1
 #   DEBUG=1  DEBUG_MAX_CLIPS=2  DEBUG_MAX_ACTIONS=8
 #   HOI_DETR_*  HAR_PYTHON  GPU_POLL_S=2
 set -euo pipefail
@@ -20,6 +22,10 @@ OUT_DIR="${2:?Usage: $0 /path/testset.json /path/output_dir}"
 
 SAMPLE_FPS="${SAMPLE_FPS:-12,6,3}"
 MIN_COVERAGE="${MIN_COVERAGE:-0.50}"
+PASS_METRIC="${PASS_METRIC:-evaluable}"
+MIN_EVALUABLE_FRAMES="${MIN_EVALUABLE_FRAMES:-3}"
+MIN_PRESENCE_SEC_RATE="${MIN_PRESENCE_SEC_RATE:-0.5}"
+MIN_PRESENCE_SECONDS="${MIN_PRESENCE_SECONDS:-1}"
 GPU_POLL_S="${GPU_POLL_S:-2}"
 DEBUG="${DEBUG:-0}"
 DEBUG_MAX_CLIPS="${DEBUG_MAX_CLIPS:-2}"
@@ -50,6 +56,10 @@ CMD=(
   --out "$OUT_DIR"
   --sample-fps "$SAMPLE_FPS"
   --min-coverage "$MIN_COVERAGE"
+  --pass-metric "$PASS_METRIC"
+  --min-evaluable-frames "$MIN_EVALUABLE_FRAMES"
+  --min-presence-sec-rate "$MIN_PRESENCE_SEC_RATE"
+  --min-presence-seconds "$MIN_PRESENCE_SECONDS"
   --gpu-poll-s "$GPU_POLL_S"
 )
 
@@ -75,6 +85,10 @@ echo "$PID" >"$PIDFILE"
   echo "testset=$TESTSET_ABS"
   echo "sample_fps=$SAMPLE_FPS"
   echo "min_coverage=$MIN_COVERAGE"
+  echo "pass_metric=$PASS_METRIC"
+  echo "min_evaluable_frames=$MIN_EVALUABLE_FRAMES"
+  echo "min_presence_sec_rate=$MIN_PRESENCE_SEC_RATE"
+  echo "min_presence_seconds=$MIN_PRESENCE_SECONDS"
   echo "debug=$DEBUG"
   echo "command=${CMD[*]}"
 } >"$META"

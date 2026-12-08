@@ -29,6 +29,10 @@ if str(ROOT) not in sys.path:
 from handobj.config import load_config
 from handobj.eval.action_diagnostics import summarize_action_analysis
 from handobj.eval.testset_hoi import (
+    DEFAULT_MIN_EVALUABLE_FRAMES,
+    DEFAULT_MIN_PRESENCE_SEC_RATE,
+    DEFAULT_MIN_PRESENCE_SECONDS,
+    DEFAULT_PASS_METRIC,
     HOI_EVAL_CATEGORY_IDS,
     TeeLogger,
     GpuMonitor,
@@ -44,9 +48,11 @@ from handobj.eval.testset_hoi import (
     DEFAULT_EVAL_MIN_COVERAGE,
     DEFAULT_EVAL_MIN_COVERAGE_STRICT,
     action_coverage_stats,
+    action_presence_stats,
     frame_matches_category,
     load_testset,
     parse_time_label,
+    resolve_action_pass,
 )
 from handobj.io.session_loader import load_video_clip
 from handobj.judges import hoi_detr_judge
@@ -455,12 +461,26 @@ def cmd_run(args: argparse.Namespace) -> int:
     logger = TeeLogger(log_path)
     testset_path = Path(args.testset).expanduser().resolve()
     min_coverage = float(args.min_coverage)
+    pass_metric = str(getattr(args, "pass_metric", DEFAULT_PASS_METRIC))
+    min_evaluable_frames = int(
+        getattr(args, "min_evaluable_frames", DEFAULT_MIN_EVALUABLE_FRAMES)
+    )
+    min_presence_sec_rate = float(
+        getattr(args, "min_presence_sec_rate", DEFAULT_MIN_PRESENCE_SEC_RATE)
+    )
+    min_presence_seconds = int(
+        getattr(args, "min_presence_seconds", DEFAULT_MIN_PRESENCE_SECONDS)
+    )
     sample_fps_list = [float(x.strip()) for x in args.sample_fps.split(",") if x.strip()]
     max_clips = int(args.debug_max_clips) if args.debug else 10**9
     max_actions = int(args.debug_max_actions) if args.debug else 10**9
 
     try:
-        logger.log(f"RUN testset={testset_path} out={out_dir} debug={args.debug}")
+        logger.log(
+            f"RUN testset={testset_path} out={out_dir} debug={args.debug} "
+            f"pass_metric={pass_metric} min_evaluable_frames={min_evaluable_frames} "
+            f"min_presence_sec_rate={min_presence_sec_rate}"
+        )
         data = load_testset(testset_path)
         cat_map = category_map_from_testset(data)
         clips = data["clips"]
@@ -620,6 +640,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
                     frame_rows = []
                     frame_label_pairs: list[tuple[str, str]] = []
+                    frame_timestamps_s: list[float] = []
                     for af in analysis.frames:
                         ll = af.left.label if af.left else "unknown"
                         rr = af.right.label if af.right else "unknown"
@@ -637,6 +658,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         )
                         ok = frame_matches_category(ll, rr, cat)
                         frame_label_pairs.append((ll, rr))
+                        frame_timestamps_s.append(af.frame.ts_ms / 1000.0)
                         frame_rows.append(
                             {
                                 "ts_s": round(af.frame.ts_ms / 1000.0, 3),
@@ -654,12 +676,37 @@ def cmd_run(args: argparse.Namespace) -> int:
                         )
                     n_frames = len(frame_rows)
                     cov_stats = action_coverage_stats(frame_label_pairs, cat)
+                    pres_stats = action_presence_stats(
+                        frame_label_pairs,
+                        frame_timestamps_s,
+                        category_id=cat,
+                        start_s=t0,
+                        end_s=t1,
+                    )
                     n_match = int(cov_stats["n_match"])
                     coverage = float(cov_stats["coverage_all_frames"])
                     coverage_ev = float(cov_stats["coverage_evaluable"])
                     n_evaluable = int(cov_stats["n_evaluable_frames"])
-                    passed = coverage >= min_coverage
-                    passed_evaluable = coverage_ev >= min_coverage
+                    n_sec_match = int(pres_stats["n_seconds_with_match"])
+                    n_action_sec = int(pres_stats["n_action_seconds"])
+                    presence_rate = float(pres_stats["presence_sec_rate"])
+                    pass_info = resolve_action_pass(
+                        coverage_all=coverage,
+                        coverage_evaluable=coverage_ev,
+                        n_evaluable_frames=n_evaluable,
+                        min_coverage=min_coverage,
+                        pass_metric=pass_metric,
+                        min_evaluable_frames=min_evaluable_frames,
+                        presence_sec_rate=presence_rate,
+                        n_seconds_with_match=n_sec_match,
+                        min_presence_sec_rate=min_presence_sec_rate,
+                        min_presence_seconds=min_presence_seconds,
+                    )
+                    passed = bool(pass_info["pass"])
+                    passed_all = bool(pass_info["pass_all_frames"])
+                    passed_evaluable = bool(pass_info["pass_evaluable"])
+                    passed_presence = bool(pass_info["pass_presence"])
+                    pass_basis = str(pass_info["pass_basis"])
                     passed_strict_70 = coverage >= DEFAULT_EVAL_MIN_COVERAGE_STRICT
                     passed_relaxed_50 = coverage >= DEFAULT_EVAL_MIN_COVERAGE
                     ms_per_frame = (wall_s * 1000.0) / max(1, n_frames)
@@ -675,7 +722,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                         f"  action clip={vpath.name} cat={cat} "
                         f"{t0:.1f}-{t1:.1f}s frames={n_frames} "
                         f"cov={coverage:.2%} cov_eval={coverage_ev:.2%} "
-                        f"(n_eval={n_evaluable}) pass={passed} "
+                        f"(n_eval={n_evaluable}) "
+                        f"presence={n_sec_match}/{n_action_sec}s ({presence_rate:.0%}) "
+                        f"pass={passed} ({pass_basis}) pass_all={passed_all} "
                         f"wall={wall_s:.2f}s ({ms_per_frame:.1f} ms/f)"
                     )
                     logger.log(
@@ -707,8 +756,16 @@ def cmd_run(args: argparse.Namespace) -> int:
                         "coverage": coverage,
                         "coverage_evaluable": coverage_ev,
                         "min_coverage_required": min_coverage,
+                        "pass_metric": pass_metric,
+                        "pass_basis": pass_basis,
                         "pass": passed,
+                        "n_action_seconds": n_action_sec,
+                        "n_seconds_with_match": n_sec_match,
+                        "presence_sec_rate": presence_rate,
+                        "min_presence_sec_rate": min_presence_sec_rate,
+                        "pass_all_frames": passed_all,
                         "pass_evaluable": passed_evaluable,
+                        "pass_presence": passed_presence,
                         "pass_strict_70": passed_strict_70,
                         "pass_default_50": passed_relaxed_50,
                         "wall_time_s": wall_s,
@@ -751,6 +808,10 @@ def cmd_run(args: argparse.Namespace) -> int:
             summary = _aggregate_summary(rows)
             summary["sample_fps"] = sample_fps
             summary["min_coverage"] = min_coverage
+            summary["pass_metric"] = pass_metric
+            summary["min_evaluable_frames"] = min_evaluable_frames
+            summary["min_presence_sec_rate"] = min_presence_sec_rate
+            summary["min_presence_seconds"] = min_presence_seconds
             summary["gpu"] = gpu_mon.summary()
 
             tag = f"fps{int(sample_fps) if sample_fps == int(sample_fps) else sample_fps}"
@@ -762,6 +823,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "testset": str(testset_path),
                 "sample_fps": sample_fps,
                 "min_coverage": min_coverage,
+                "pass_metric": pass_metric,
+                "min_evaluable_frames": min_evaluable_frames,
+                "min_presence_sec_rate": min_presence_sec_rate,
+                "min_presence_seconds": min_presence_seconds,
                 "summary": summary,
                 "actions": detail_actions,
             }
@@ -784,8 +849,18 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "end_s",
                 "n_frames",
                 "n_match",
+                "n_evaluable_frames",
                 "coverage",
+                "coverage_evaluable",
+                "pass_metric",
+                "pass_basis",
                 "pass",
+                "pass_all_frames",
+                "pass_evaluable",
+                "n_action_seconds",
+                "n_seconds_with_match",
+                "presence_sec_rate",
+                "pass_presence",
                 "wall_time_s",
                 "ms_per_frame",
                 "sample_fps",
@@ -819,9 +894,21 @@ def cmd_run(args: argparse.Namespace) -> int:
             summary["n_difficult_scene_rows"] = len(hard)
 
             logger.log(
-                f"  accuracy @ {sample_fps}fps: {summary['accuracy']:.2%} "
+                f"  accuracy @ {sample_fps}fps ({pass_metric}): "
+                f"{summary['accuracy']:.2%} "
                 f"({summary['n_pass']}/{summary['n_actions_evaluated']})"
             )
+            if pass_metric != "all":
+                eval_rows = [r for r in rows if not r.get("skipped")]
+                if eval_rows:
+                    n_all_pass = sum(
+                        1 for r in eval_rows if r.get("pass_all_frames")
+                    )
+                    logger.log(
+                        f"  accuracy_all_frames @ {sample_fps}fps: "
+                        f"{n_all_pass / len(eval_rows):.2%} "
+                        f"({n_all_pass}/{len(eval_rows)})"
+                    )
             logger.log(
                 f"  wrote {csv_path}, {hard_path} ({len(hard)} filas), "
                 f"{json_path}, {summary_path}"
@@ -873,6 +960,37 @@ def main() -> int:
         type=float,
         default=DEFAULT_EVAL_MIN_COVERAGE,
         help="Fraction of frames that must match label (default 0.50)",
+    )
+    p_run.add_argument(
+        "--pass-metric",
+        choices=("evaluable", "presence", "all"),
+        default=DEFAULT_PASS_METRIC,
+        help=(
+            "evaluable=% aciertos en frames evaluables; "
+            "presence=≥1 acierto/s en X%% de segundos de la acción; "
+            "all=penaliza unknown."
+        ),
+    )
+    p_run.add_argument(
+        "--min-evaluable-frames",
+        type=int,
+        default=DEFAULT_MIN_EVALUABLE_FRAMES,
+        help="Mín. frames evaluables para aplicar pass evaluable (ventanas muy cortas)",
+    )
+    p_run.add_argument(
+        "--min-presence-sec-rate",
+        type=float,
+        default=DEFAULT_MIN_PRESENCE_SEC_RATE,
+        help=(
+            "Con pass-metric=presence: fracción de segundos de la acción que deben "
+            "tener ≥1 frame evaluable correcto (0.5=mitad; 1.0=~1 hit/seg en todos)."
+        ),
+    )
+    p_run.add_argument(
+        "--min-presence-seconds",
+        type=int,
+        default=DEFAULT_MIN_PRESENCE_SECONDS,
+        help="Mín. segundos distintos con al menos un acierto (clip corto)",
     )
     p_run.add_argument("--debug", action="store_true", help="Limit clips/actions")
     p_run.add_argument("--debug-max-clips", type=int, default=2)

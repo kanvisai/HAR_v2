@@ -16,6 +16,11 @@ HOI_EVAL_CATEGORY_IDS = frozenset({1, 2, 3, 10, 11, 12})
 # Cobertura sobre frames evaluables (sin unknown en mano objetivo).
 DEFAULT_EVAL_MIN_COVERAGE = 0.50
 DEFAULT_EVAL_MIN_COVERAGE_STRICT = 0.70
+DEFAULT_PASS_METRIC = "evaluable"
+DEFAULT_MIN_EVALUABLE_FRAMES = 3
+# Acción: fracción de segundos (dentro de la ventana) con ≥1 frame evaluable acertado.
+DEFAULT_MIN_PRESENCE_SEC_RATE = 0.50
+DEFAULT_MIN_PRESENCE_SECONDS = 1
 
 CATEGORY_EXPECT_HOLDING = frozenset({1, 2, 3})
 CATEGORY_EXPECT_EMPTY = frozenset({10, 11, 12})
@@ -128,6 +133,90 @@ def frame_evaluable_for_category(
         if lab not in ("holding", "empty"):
             return False
     return True
+
+
+def action_presence_stats(
+    frame_labels: list[tuple[str, str]],
+    timestamps_s: list[float],
+    *,
+    category_id: int,
+    start_s: float,
+    end_s: float,
+) -> dict[str, float | int]:
+    """
+  Por cada segundo de la ventana [start_s, end_s), ¿hay al menos un frame
+  evaluable que cumple la etiqueta (objeto en mano / mano vacía)?
+  """
+    if len(frame_labels) != len(timestamps_s):
+        raise ValueError("frame_labels and timestamps_s length mismatch")
+    duration = max(0.0, float(end_s) - float(start_s))
+    n_sec = max(1, int(math.ceil(duration - 1e-9)))
+    sec_hit = [False] * n_sec
+    sec_evaluable = [0] * n_sec
+    for (ll, rr), ts in zip(frame_labels, timestamps_s):
+        bi = int(math.floor(float(ts) - float(start_s)))
+        if bi < 0 or bi >= n_sec:
+            continue
+        if not frame_evaluable_for_category(ll, rr, category_id):
+            continue
+        sec_evaluable[bi] += 1
+        if frame_matches_category(ll, rr, category_id):
+            sec_hit[bi] = True
+    n_hit = sum(1 for x in sec_hit if x)
+    return {
+        "n_action_seconds": n_sec,
+        "n_seconds_with_match": n_hit,
+        "presence_sec_rate": n_hit / n_sec,
+        "n_seconds_with_evaluable": sum(1 for c in sec_evaluable if c > 0),
+    }
+
+
+def resolve_action_pass(
+    *,
+    coverage_all: float,
+    coverage_evaluable: float,
+    n_evaluable_frames: int,
+    min_coverage: float,
+    pass_metric: str = DEFAULT_PASS_METRIC,
+    min_evaluable_frames: int = DEFAULT_MIN_EVALUABLE_FRAMES,
+    presence_sec_rate: float = 0.0,
+    n_seconds_with_match: int = 0,
+    min_presence_sec_rate: float = DEFAULT_MIN_PRESENCE_SEC_RATE,
+    min_presence_seconds: int = DEFAULT_MIN_PRESENCE_SECONDS,
+) -> dict[str, float | int | bool | str]:
+    """
+    Criterio de pass para la batería.
+
+    ``evaluable``: % de frames evaluables que aciertan (recomendado vs unknown).
+    ``presence``: ≥1 acierto evaluable por segundo en X% de los segundos de la acción
+                  (alineado con "¿llevaba objeto en esa ventana?").
+    ``all``: todos los frames muestreados (penaliza mucho unknown / pose).
+    """
+    metric = (pass_metric or DEFAULT_PASS_METRIC).strip().lower()
+    pass_all = coverage_all >= min_coverage
+    eval_ok = n_evaluable_frames >= int(min_evaluable_frames)
+    pass_eval = eval_ok and coverage_evaluable >= min_coverage
+    pass_presence = (
+        int(n_seconds_with_match) >= int(min_presence_seconds)
+        and float(presence_sec_rate) >= float(min_presence_sec_rate)
+    )
+    if metric == "all":
+        primary = pass_all
+        basis = "all_frames"
+    elif metric == "presence":
+        primary = pass_presence
+        basis = "presence"
+    else:
+        primary = pass_eval
+        basis = "evaluable" if eval_ok else "evaluable_insufficient"
+    return {
+        "pass": primary,
+        "pass_all_frames": pass_all,
+        "pass_evaluable": pass_eval,
+        "pass_presence": pass_presence,
+        "pass_basis": basis,
+        "evaluable_sufficient": eval_ok,
+    }
 
 
 def action_coverage_stats(
