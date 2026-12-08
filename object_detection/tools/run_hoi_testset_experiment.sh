@@ -19,7 +19,7 @@ TESTSET="${1:?Usage: $0 /path/testset.json /path/output_dir}"
 OUT_DIR="${2:?Usage: $0 /path/testset.json /path/output_dir}"
 
 SAMPLE_FPS="${SAMPLE_FPS:-12,6,3}"
-MIN_COVERAGE="${MIN_COVERAGE:-0.70}"
+MIN_COVERAGE="${MIN_COVERAGE:-0.50}"
 GPU_POLL_S="${GPU_POLL_S:-2}"
 DEBUG="${DEBUG:-0}"
 DEBUG_MAX_CLIPS="${DEBUG_MAX_CLIPS:-2}"

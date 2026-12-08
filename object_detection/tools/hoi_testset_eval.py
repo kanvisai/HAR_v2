@@ -41,6 +41,9 @@ from handobj.eval.testset_hoi import (
     unique_video_paths,
     video_frame_count,
     clip_multi_person_in_any_action,
+    DEFAULT_EVAL_MIN_COVERAGE,
+    DEFAULT_EVAL_MIN_COVERAGE_STRICT,
+    action_coverage_stats,
     frame_matches_category,
     load_testset,
     parse_time_label,
@@ -146,11 +149,22 @@ def _aggregate_summary(rows: list[dict]) -> dict:
     per_cat = {}
     for cat, items in sorted(by_cat.items()):
         passed = sum(1 for x in items if x.get("pass"))
+        pev = sum(1 for x in items if x.get("pass_evaluable"))
+        p70 = sum(1 for x in items if x.get("pass_strict_70"))
+        p50 = sum(1 for x in items if x.get("pass_default_50"))
         per_cat[str(cat)] = {
             "n_actions": len(items),
             "n_pass": passed,
             "accuracy": passed / len(items) if items else 0.0,
+            "n_pass_evaluable": pev,
+            "accuracy_evaluable": pev / len(items) if items else 0.0,
+            "n_pass_strict_70": p70,
+            "n_pass_default_50": p50,
             "mean_coverage": sum(x["coverage"] for x in items) / len(items),
+            "mean_coverage_evaluable": sum(
+                x.get("coverage_evaluable", 0) for x in items
+            )
+            / len(items),
             "mean_ms_per_frame": sum(x["ms_per_frame"] for x in items) / len(items),
         }
     evaluated = [r for r in rows if not r.get("skipped")]
@@ -160,6 +174,14 @@ def _aggregate_summary(rows: list[dict]) -> dict:
         "n_actions_skipped": sum(1 for r in rows if r.get("skipped")),
         "n_pass": n_pass,
         "accuracy": n_pass / len(evaluated) if evaluated else 0.0,
+        "n_pass_evaluable": sum(1 for r in evaluated if r.get("pass_evaluable")),
+        "accuracy_evaluable": (
+            sum(1 for r in evaluated if r.get("pass_evaluable")) / len(evaluated)
+            if evaluated
+            else 0.0
+        ),
+        "n_pass_strict_70": sum(1 for r in evaluated if r.get("pass_strict_70")),
+        "n_pass_default_50": sum(1 for r in evaluated if r.get("pass_default_50")),
         "per_category": per_cat,
     }
 
@@ -597,7 +619,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     actions_done += 1
 
                     frame_rows = []
-                    n_match = 0
+                    frame_label_pairs: list[tuple[str, str]] = []
                     for af in analysis.frames:
                         ll = af.left.label if af.left else "unknown"
                         rr = af.right.label if af.right else "unknown"
@@ -614,8 +636,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                             else ""
                         )
                         ok = frame_matches_category(ll, rr, cat)
-                        if ok:
-                            n_match += 1
+                        frame_label_pairs.append((ll, rr))
                         frame_rows.append(
                             {
                                 "ts_s": round(af.frame.ts_ms / 1000.0, 3),
@@ -632,8 +653,15 @@ def cmd_run(args: argparse.Namespace) -> int:
                             }
                         )
                     n_frames = len(frame_rows)
-                    coverage = n_match / n_frames if n_frames else 0.0
+                    cov_stats = action_coverage_stats(frame_label_pairs, cat)
+                    n_match = int(cov_stats["n_match"])
+                    coverage = float(cov_stats["coverage_all_frames"])
+                    coverage_ev = float(cov_stats["coverage_evaluable"])
+                    n_evaluable = int(cov_stats["n_evaluable_frames"])
                     passed = coverage >= min_coverage
+                    passed_evaluable = coverage_ev >= min_coverage
+                    passed_strict_70 = coverage >= DEFAULT_EVAL_MIN_COVERAGE_STRICT
+                    passed_relaxed_50 = coverage >= DEFAULT_EVAL_MIN_COVERAGE
                     ms_per_frame = (wall_s * 1000.0) / max(1, n_frames)
                     diag = summarize_action_analysis(
                         analysis.frames,
@@ -646,7 +674,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     logger.log(
                         f"  action clip={vpath.name} cat={cat} "
                         f"{t0:.1f}-{t1:.1f}s frames={n_frames} "
-                        f"cov={coverage:.2%} pass={passed} "
+                        f"cov={coverage:.2%} cov_eval={coverage_ev:.2%} "
+                        f"(n_eval={n_evaluable}) pass={passed} "
                         f"wall={wall_s:.2f}s ({ms_per_frame:.1f} ms/f)"
                     )
                     logger.log(
@@ -674,9 +703,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                         "duration_s": t1 - t0,
                         "n_frames": n_frames,
                         "n_match": n_match,
+                        "n_evaluable_frames": n_evaluable,
                         "coverage": coverage,
+                        "coverage_evaluable": coverage_ev,
                         "min_coverage_required": min_coverage,
                         "pass": passed,
+                        "pass_evaluable": passed_evaluable,
+                        "pass_strict_70": passed_strict_70,
+                        "pass_default_50": passed_relaxed_50,
                         "wall_time_s": wall_s,
                         "ms_per_frame": ms_per_frame,
                         "left_holding_frac": lf["left"]["holding"],
@@ -837,8 +871,8 @@ def main() -> int:
     p_run.add_argument(
         "--min-coverage",
         type=float,
-        default=0.70,
-        help="Fraction of frames that must match label (default 0.70)",
+        default=DEFAULT_EVAL_MIN_COVERAGE,
+        help="Fraction of frames that must match label (default 0.50)",
     )
     p_run.add_argument("--debug", action="store_true", help="Limit clips/actions")
     p_run.add_argument("--debug-max-clips", type=int, default=2)

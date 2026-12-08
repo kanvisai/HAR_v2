@@ -40,14 +40,7 @@ _SCENE_TAG_RULES = (
 )
 
 
-def target_hands_for_category(category_id: int) -> tuple[str, ...]:
-    if category_id in (1, 10):
-        return ("left",)
-    if category_id in (2, 11):
-        return ("right",)
-    if category_id in (3, 12):
-        return ("left", "right")
-    return ("left", "right")
+from handobj.eval.testset_hoi import target_hands_for_category
 
 
 def _side_state(af, side: str) -> tuple[str, str, dict | None]:

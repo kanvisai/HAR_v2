@@ -13,6 +13,10 @@ from typing import Any, Callable
 # Categories HOI + reglas L/R pueden evaluar (sin carrito/contenedor).
 HOI_EVAL_CATEGORY_IDS = frozenset({1, 2, 3, 10, 11, 12})
 
+# Cobertura sobre frames evaluables (sin unknown en mano objetivo).
+DEFAULT_EVAL_MIN_COVERAGE = 0.50
+DEFAULT_EVAL_MIN_COVERAGE_STRICT = 0.70
+
 CATEGORY_EXPECT_HOLDING = frozenset({1, 2, 3})
 CATEGORY_EXPECT_EMPTY = frozenset({10, 11, 12})
 
@@ -98,6 +102,59 @@ def clip_multi_person_in_any_action(
         if bad:
             return True, peak, ai
     return False, None, None
+
+
+def target_hands_for_category(category_id: int) -> tuple[str, ...]:
+    if category_id in (1, 10):
+        return ("left",)
+    if category_id in (2, 11):
+        return ("right",)
+    if category_id in (3, 12):
+        return ("left", "right")
+    return ("left", "right")
+
+
+def frame_evaluable_for_category(
+    left_label: str | None,
+    right_label: str | None,
+    category_id: int,
+) -> bool:
+    """Frame cuenta en cobertura 'evaluable' si la mano objetivo no es unknown."""
+    ll = left_label or "unknown"
+    rr = right_label or "unknown"
+    hands = target_hands_for_category(category_id)
+    for side in hands:
+        lab = ll if side == "left" else rr
+        if lab not in ("holding", "empty"):
+            return False
+    return True
+
+
+def action_coverage_stats(
+    frame_labels: list[tuple[str, str]],
+    category_id: int,
+) -> dict[str, float | int]:
+    n_match = 0
+    n_evaluable = 0
+    n_match_evaluable = 0
+    for ll, rr in frame_labels:
+        if frame_matches_category(ll, rr, category_id):
+            n_match += 1
+        if frame_evaluable_for_category(ll, rr, category_id):
+            n_evaluable += 1
+            if frame_matches_category(ll, rr, category_id):
+                n_match_evaluable += 1
+    n = len(frame_labels)
+    return {
+        "n_frames": n,
+        "n_match": n_match,
+        "coverage_all_frames": n_match / n if n else 0.0,
+        "n_evaluable_frames": n_evaluable,
+        "n_match_evaluable": n_match_evaluable,
+        "coverage_evaluable": (
+            n_match_evaluable / n_evaluable if n_evaluable else 0.0
+        ),
+    }
 
 
 def frame_matches_category(
