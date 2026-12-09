@@ -64,6 +64,35 @@ need_minio_env() {
   [[ "$miss" -eq 0 ]] || exit 1
 }
 
+# Variables de .env que deben llegar al proceso gRPC (docker restart no basta; hace falta recrear contenedor).
+HOI_TUNING_ENV_VARS=(
+  HOI_DETR_BATCH_SIZE
+  HOI_DETR_GPU_BATCH
+  HOI_DETR_GPU_BATCH_MAX
+  HOI_DETR_FP16
+  HOI_DETR_CROP_PX
+  HOI_DETR_IN_FLIGHT
+  HOI_DETR_ASYNC_PIPELINE
+  HOI_DETR_FRAME_STRIDE
+  HOI_DETR_MIN_WRIST_CONF
+  HOI_DETR_MIN_ELBOW_CONF
+  HOI_DETR_IPC_JPEG
+  KANVIS_HOI_WARMUP_INFER
+  KANVIS_SKIP_HOI_WARMUP
+  PYTORCH_CUDA_ALLOC_CONF
+)
+
+append_hoi_tuning_env() {
+  local -n _args=$1
+  local key val
+  for key in "${HOI_TUNING_ENV_VARS[@]}"; do
+    val="${!key:-}"
+    if [[ -n "$val" ]]; then
+      _args+=(-e "${key}=${val}")
+    fi
+  done
+}
+
 wait_for_container_ready() {
   local timeout="${KANVIS_DEPLOY_TIMEOUT_SEC:-7200}"
   local start
@@ -117,6 +146,16 @@ print_verify_report() {
   else
     report "bootstrap HOI (stamp)" 1
   fi
+
+  if docker exec "$CONTAINER" grep -q 'frame_stride' /opt/har_v2/object_detection/theft_filter/run.py 2>/dev/null; then
+    report "código theft_filter (frame_stride)" 0
+  else
+    report "código theft_filter (frame_stride); ejecuta up --build tras git pull" 1
+  fi
+  local stride_env fps16
+  stride_env=$(docker exec "$CONTAINER" printenv HOI_DETR_FRAME_STRIDE 2>/dev/null || true)
+  fps16=$(docker exec "$CONTAINER" printenv HOI_DETR_FP16 2>/dev/null || true)
+  echo "  info   HOI_DETR_FRAME_STRIDE=${stride_env:-<unset>} HOI_DETR_FP16=${fps16:-<unset>}"
 
   if docker exec "$CONTAINER" bash -c '[[ $(stat -c%s /opt/kanvis-harhoi-persist/HOI-DETR/checkpoints/epoch_5.pth 2>/dev/null || echo 0) -gt 5000000000 ]]'; then
     report "checkpoint epoch_5.pth (~5.5 GiB)" 0
@@ -199,6 +238,7 @@ cmd_up() {
     -e "KANVIS_SESSION_SEARCH_ROOT=${KANVIS_SESSION_SEARCH_ROOT:-sessions/cliente-demo}"
     -v "${DATA_VOL}:/opt/kanvis-harhoi-persist"
   )
+  append_hoi_tuning_env run_args
   run_args+=("$IMAGE")
   echo "==> docker ${run_args[*]}"
   docker "${run_args[@]}"

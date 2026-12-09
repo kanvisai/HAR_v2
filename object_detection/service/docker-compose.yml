@@ -9,6 +9,8 @@ services:
     container_name: kanvis-harhoi
     ports:
       - "${KANVIS_HARHOI_PORT:-55551}:50051"
+    env_file:
+      - .env
     environment:
       MINIO_ENDPOINT: ${MINIO_ENDPOINT}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
