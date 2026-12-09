@@ -1,7 +1,5 @@
 """
 True GPU-batched HOI-DETR forward (same logic as HOI-DETR demo/helpers.py run_inference).
-
-Collate/scatter follows mmdet.apis.inference_detector batch unwrap order.
 """
 from __future__ import annotations
 
@@ -66,25 +64,103 @@ def _decode_queries(
     return detections, embeddings
 
 
+def _tensor_from_dc(item):
+    import torch
+    from mmcv.parallel import DataContainer
+
+    if isinstance(item, DataContainer):
+        item = item.data
+    if torch.is_tensor(item):
+        return item
+    if isinstance(item, list) and item:
+        if torch.is_tensor(item[0]):
+            if len(item) == 1 and item[0].dim() == 4:
+                return item[0]
+            if item[0].dim() == 3:
+                return torch.stack(item, dim=0)
+            return item[0]
+    raise TypeError(f"cannot unpack image batch from {type(item)!r}")
+
+
+def _meta_list_from_collate(meta_field, n: int) -> list:
+    from mmcv.parallel import DataContainer
+
+    if isinstance(meta_field, DataContainer):
+        meta_field = meta_field.data
+    if isinstance(meta_field, list) and meta_field and isinstance(meta_field[0], dict):
+        return meta_field
+    if isinstance(meta_field, list) and len(meta_field) == 1 and isinstance(meta_field[0], list):
+        return meta_field[0]
+    if isinstance(meta_field, list) and len(meta_field) == n:
+        out = []
+        for m in meta_field:
+            if isinstance(m, DataContainer):
+                m = m.data
+            if isinstance(m, list):
+                out.extend(m)
+            else:
+                out.append(m)
+        return out
+    if isinstance(meta_field, list) and meta_field:
+        first = meta_field[0]
+        if isinstance(first, DataContainer):
+            first = first.data
+        if isinstance(first, list) and first and isinstance(first[0], dict):
+            return first
+    raise TypeError(f"cannot unpack img_metas (n={n}, type={type(meta_field)!r})")
+
+
+def _prepare_collated_batch(data: dict, n: int) -> None:
+    """Rewrite data['img'] / data['img_metas'] to one GPU batch before scatter."""
+    import torch
+    from mmcv.parallel import DataContainer
+
+    imgs = data["img"]
+    metas = _meta_list_from_collate(data["img_metas"], n)
+
+    if isinstance(imgs, DataContainer):
+        img_tensor = _tensor_from_dc(imgs)
+    elif isinstance(imgs, list):
+        if len(imgs) == 1:
+            img_tensor = _tensor_from_dc(imgs[0])
+        elif len(imgs) == n:
+            tensors = [_tensor_from_dc(x) for x in imgs]
+            for t in tensors:
+                if t.dim() != 3:
+                    raise RuntimeError(f"per-image tensor rank {t.dim()} expected 3")
+            img_tensor = torch.stack(tensors, dim=0)
+        else:
+            # mmdet: one DataContainer per GPU — .data[0] is the full [N,C,H,W] tensor
+            img_tensor = _tensor_from_dc(imgs[0])
+    else:
+        raise TypeError(type(imgs))
+
+    if img_tensor.dim() == 3:
+        img_tensor = img_tensor.unsqueeze(0)
+    if int(img_tensor.shape[0]) != n:
+        raise RuntimeError(
+            f"batch meta mismatch: {len(metas)} metas vs {int(img_tensor.shape[0])} images "
+            f"(collate img list len={len(imgs) if isinstance(imgs, list) else 'dc'})"
+        )
+
+    data["img"] = [img_tensor]
+    data["img_metas"] = [metas]
+
+
 def _collate_paths(test_pipeline, img_paths: list[str], device):
-    """MMDet-style batch collate → unwrap DataContainers → scatter."""
     from mmcv.parallel import collate, scatter
 
+    paths = [str(p) for p in img_paths]
+    n = len(paths)
     datas = [
         test_pipeline(dict(img_info=dict(filename=p), img_prefix=""))
-        for p in img_paths
+        for p in paths
     ]
-    data = collate(datas, samples_per_gpu=len(datas))
-    # Same unwrap as mmdet/apis/inference.py (batch path)
-    data["img_metas"] = [m.data[0] for m in data["img_metas"]]
-    data["img"] = [im.data[0] for im in data["img"]]
+    data = collate(datas, samples_per_gpu=n)
+    _prepare_collated_batch(data, n)
     data = scatter(data, [device])[0]
     img_tensor = data["img"][0]
     meta_list = data["img_metas"][0]
-    if not isinstance(meta_list, list):
-        meta_list = [meta_list]
-    if img_tensor.dim() == 3:
-        img_tensor = img_tensor.unsqueeze(0)
     return img_tensor, meta_list
 
 
@@ -109,7 +185,6 @@ def run_inference_batch(
     score_thr: float = 0.3,
     nms_iou: float = 0.5,
 ):
-    """Batched forward; returns list of (detections, embeddings) per image."""
     paths = [str(p) for p in img_paths]
     if not paths:
         return []
@@ -130,11 +205,6 @@ def run_inference_batch(
         ]
 
     img_tensor, meta_list = _collate_paths(test_pipeline, paths, device)
-    if img_tensor.shape[0] != len(meta_list):
-        raise RuntimeError(
-            f"batch meta mismatch: {len(meta_list)} metas vs {img_tensor.shape[0]} images"
-        )
-
     outs, hs = _forward_query_head(model, img_tensor, meta_list)
     outputs_classes, outputs_coords = outs[0], outs[1]
 
@@ -166,7 +236,6 @@ def run_inference_batch_split(
     score_thr: float = 0.3,
     nms_iou: float = 0.5,
 ):
-    """Run batch forward; on CUDA OOM split batch in half and retry."""
     import torch
 
     paths = [str(p) for p in img_paths]
