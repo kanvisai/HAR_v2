@@ -40,14 +40,17 @@ def _prepare_paths(repo: Path) -> None:
 
 def _patch_mmcv_nms_fp32() -> None:
     """soft_nms in mmcv fails on float16 boxes/scores under HOI_DETR_FP16 autocast."""
-    import mmcv.ops.nms as nms_mod
+    import importlib
 
-    if getattr(nms_mod, "_kanvis_fp32_batched_nms", False):
-        return
-
+    import mmcv.ops as mmcv_ops
     import torch
 
-    _orig = nms_mod.batched_nms
+    if getattr(mmcv_ops, "_kanvis_fp32_batched_nms", False):
+        return
+    if not callable(getattr(mmcv_ops, "batched_nms", None)):
+        return
+
+    _orig = mmcv_ops.batched_nms
 
     def batched_nms(boxes, scores, idxs, nms_cfg, class_agnostic=False):
         if torch.is_tensor(boxes) and boxes.dtype == torch.float16:
@@ -56,12 +59,12 @@ def _patch_mmcv_nms_fp32() -> None:
             scores = scores.float()
         return _orig(boxes, scores, idxs, nms_cfg, class_agnostic=class_agnostic)
 
-    nms_mod.batched_nms = batched_nms  # type: ignore[method-assign]
-    nms_mod._kanvis_fp32_batched_nms = True
+    mmcv_ops.batched_nms = batched_nms
+    mmcv_ops._kanvis_fp32_batched_nms = True
     try:
-        from mmcv.ops import nms as nms_ops
-
-        nms_ops.batched_nms = batched_nms  # type: ignore[attr-defined]
+        nms_py = importlib.import_module("mmcv.ops.nms")
+        if hasattr(nms_py, "batched_nms"):
+            nms_py.batched_nms = batched_nms  # type: ignore[attr-defined]
     except ImportError:
         pass
 
