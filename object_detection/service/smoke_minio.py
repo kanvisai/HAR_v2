@@ -34,7 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("chunk", help="chunk_003")
     parser.add_argument("--bucket", default=os.environ.get("KANVIS_MINIO_BUCKET", "pilot"))
     parser.add_argument("--host", default=os.environ.get("KANVIS_HAND_HOST", "127.0.0.1"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("KANVIS_HAND_PORT", "50051")))
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("KANVIS_HARHOI_PORT", os.environ.get("KANVIS_HAND_PORT", "55551"))),
+    )
     parser.add_argument(
         "--session-prefix-template",
         default=os.environ.get("KANVIS_SESSION_PREFIX_TEMPLATE", "sessions/{id}"),
