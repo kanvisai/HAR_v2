@@ -144,8 +144,12 @@ def _hoi_config() -> dict:
     cfg = deepcopy(load_config())
     cfg.setdefault("temporal", {})["enabled"] = False
     cfg.setdefault("practical_trace", {})["enabled"] = False
+    cfg.setdefault("judges", {}).setdefault("heuristic", {})["enabled"] = False
+    cfg.setdefault("judges", {}).setdefault("vlm", {})["enabled"] = False
+    cfg.setdefault("judges", {}).setdefault("owlvit", {})["enabled"] = False
     hoi = cfg.setdefault("judges", {}).setdefault("hoi_detr", {})
     hoi["enabled"] = True
+    hoi["wrist_hold_frames"] = 0
     for env_key, cfg_key in (
         ("HOI_DETR_ROOT", "repo_root"),
         ("HOI_DETR_PYTHON", "python_bin"),
@@ -166,8 +170,25 @@ def _hoi_config() -> dict:
         px = max(384, min(768, int(crop_px)))
         hoi["crop_px"] = px
         cfg.setdefault("hand_roi", {})["crop_px"] = px
-    cfg.setdefault("judges", {}).setdefault("vlm", {})["enabled"] = False
-    cfg.setdefault("judges", {}).setdefault("owlvit", {})["enabled"] = False
+    stride = os.environ.get("HOI_DETR_FRAME_STRIDE", "1").strip()
+    if stride.isdigit():
+        hoi["frame_stride"] = max(1, int(stride))
+    min_wrist = os.environ.get("HOI_DETR_MIN_WRIST_CONF", "").strip()
+    if min_wrist:
+        try:
+            wconf = float(min_wrist)
+            hoi["min_wrist_conf"] = wconf
+            cfg.setdefault("hand_roi", {})["min_wrist_conf"] = wconf
+        except ValueError:
+            pass
+    min_elbow = os.environ.get("HOI_DETR_MIN_ELBOW_CONF", "").strip()
+    if min_elbow:
+        try:
+            econf = float(min_elbow)
+            hoi["min_elbow_conf"] = econf
+            cfg.setdefault("hand_roi", {})["min_elbow_conf"] = econf
+        except ValueError:
+            pass
     return cfg
 
 
@@ -292,7 +313,15 @@ def run_chunk(
         "frames_alarm": n_frames,
         "hoi_infer_calls": hoi_calls,
         "hoi_ms_per_frame_wall": round(1000.0 * hoi_infer_s / max(1, n_frames), 1),
-        "hoi": hoi_timing,
+        "hoi": {
+            **hoi_timing,
+            "frame_stride": int(
+                ((hoi_cfg.get("judges") or {}).get("hoi_detr") or {}).get("frame_stride", 1)
+            ),
+            "min_wrist_conf": (
+                ((hoi_cfg.get("judges") or {}).get("hoi_detr") or {}).get("min_wrist_conf")
+            ),
+        },
     }
     result["exit_code"] = 0
     return result

@@ -88,6 +88,32 @@ class SessionAnalysis:
         return out
 
 
+def _apply_hoi_stride_carry_forward(frames: list[AnalyzedFrame]) -> None:
+    """After sparse HOI (frame_stride>1), copy last inferred label onto skip slots."""
+    for side in ("left", "right"):
+        last: FusedHandFrame | None = None
+        for af in frames:
+            fused = getattr(af, side)
+            if fused is None:
+                continue
+            if fused.reason == "hoi_stride_skip":
+                if last is not None:
+                    setattr(
+                        af,
+                        side,
+                        FusedHandFrame(
+                            label=last.label,
+                            score=last.score,
+                            obj_bbox_xyxy=last.obj_bbox_xyxy,
+                            judges=last.judges,
+                            reason="hoi_stride_carried",
+                        ),
+                    )
+                continue
+            if fused.reason != "hand_not_visible":
+                last = fused
+
+
 @dataclass
 class _HoiJob:
     af: AnalyzedFrame
@@ -235,6 +261,7 @@ def analyze_session(
     ev_cfg = cfg.get("events") or {}
     hoi_on = bool(hoi_cfg.get("enabled", False))
     hoi_batch_cap = max(1, int(hoi_cfg.get("batch_size", 8))) if hoi_on else 1
+    hoi_frame_stride = max(1, int(hoi_cfg.get("frame_stride", 1))) if hoi_on else 1
 
     analyzed: list[AnalyzedFrame] = []
     hoi_jobs: list[_HoiJob] = []
@@ -388,6 +415,19 @@ def analyze_session(
                         )
                 if hoi_on:
                     crop = crop_l if side == "left" else crop_r
+                    if crop is not None and hoi_frame_stride > 1 and (i % hoi_frame_stride) != 0:
+                        setattr(
+                            af,
+                            side,
+                            FusedHandFrame(
+                                "unknown",
+                                0.0,
+                                None,
+                                {},
+                                reason="hoi_stride_skip",
+                            ),
+                        )
+                        continue
                     if crop is not None:
                         job = _HoiJob(
                             af=af,
@@ -429,6 +469,8 @@ def analyze_session(
         frame_reader.close()
     if progress:
         progress(n, n)
+    if hoi_on and hoi_frame_stride > 1:
+        _apply_hoi_stride_carry_forward(analyzed)
     if hoi_on and bool(temporal_cfg.get("enabled", True)):
         apply_hand_temporal_policy(analyzed, temporal_cfg)
     timeline = SessionAnalysis(clip=clip, frames=analyzed).timeline_dict()

@@ -74,12 +74,21 @@ Hasta entonces, subir `HOI_DETR_BATCH_SIZE` solo reduce overhead Python/IPC (~0,
 
 28 inferencias / 48 frames ≈ cada mano visible ~58% frames.
 
-Opciones **solo si la spec lo permite** (validar con falsos positivos/negativos):
+**Piloto theft filter (implementado):**
 
-- HOI en **3 fps lógico** dentro del chunk 6 fps (saltar frames alternos) si las ventanas `hold_confirm_s` / `empty_confirm_s` siguen cumpliéndose.
-- No re-inferir mano con estado estable `holding` y crop casi idéntico (tracker + umbral movimiento muñeca).
+| Variable | Efecto |
+|----------|--------|
+| `HOI_DETR_FRAME_STRIDE=2` | HOI solo en frames `0,2,4…`; intermedios se rellenan (`hoi_stride_carried`) |
+| `HOI_DETR_MIN_WRIST_CONF` | Más estricto → menos crops (sin muñeca → ya no hay HOI) |
+| `HOI_DETR_MIN_ELBOW_CONF` | Idem si falta codo |
 
-Ahorro lineal: −30% crops ≈ −30% `hoi_infer_s`.
+Smoke: mirar `timing.hoi.infer_calls`, `frame_stride`, veredicto vs baseline.
+
+Sin stride, otras opciones **solo si la spec lo permite**:
+
+- No re-inferir mano con estado estable `holding` y crop casi idéntico (futuro).
+
+Ahorro lineal stride 2: ~−50% `hoi_infer_s` si la mayoría de frames tenían crop.
 
 ### 5. Largo plazo
 
