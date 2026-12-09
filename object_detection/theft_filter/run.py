@@ -155,10 +155,10 @@ def _hoi_config() -> dict:
         val = os.environ.get(env_key, "").strip()
         if val:
             hoi[cfg_key] = val
-    batch = os.environ.get("HOI_DETR_BATCH_SIZE", "8").strip()
+    batch = os.environ.get("HOI_DETR_BATCH_SIZE", "12").strip()
     if batch.isdigit():
         hoi["batch_size"] = max(1, int(batch))
-    hoi.setdefault("batch_size", 8)
+    hoi.setdefault("batch_size", 12)
     cfg.setdefault("judges", {}).setdefault("vlm", {})["enabled"] = False
     cfg.setdefault("judges", {}).setdefault("owlvit", {})["enabled"] = False
     return cfg
@@ -206,7 +206,9 @@ def run_chunk(
     t1 = left[-1].t + left[-1].slot
     fps = float(alarm_clip.export_fps)
 
+    t0_har = time.perf_counter()
     har = align_approaches(load_har(chunk_dir, har_json), t0, t1)
+    har_v3_s = time.perf_counter() - t0_har
 
     status = next_status or "auto"
     next_dir = next_chunk_dir
@@ -263,23 +265,26 @@ def run_chunk(
     n_frames = len(alarm_clip.frames)
     hoi_timing = hoi_detr_judge.infer_stats_snapshot()
     hoi_calls = int(hoi_timing.get("infer_calls") or 0)
+    worker_load_req = float(hoi_timing.get("worker_ready_s_this_request") or 0.0)
+    wall_total = time.perf_counter() - wall_start
     result["alarm_window"] = {
         "start_s": round(t0, 3),
         "end_s": round(t1, 3),
         "frames": len(left),
     }
+    hoi_infer_s = float(hoi_timing.get("infer_wall_s") or 0.0)
     result["timing"] = {
-        "wall_s": round(time.perf_counter() - wall_start, 3),
+        "wall_s": round(wall_total, 3),
+        "wall_s_excluding_hoi_worker_load": round(max(0.0, wall_total - worker_load_req), 3),
         "load_session_s": round(load_session_s, 3),
+        "har_v3_s": round(har_v3_s, 3),
         "hoi_analyze_alarm_s": round(hoi_analyze_s, 3),
         "hoi_analyze_next_s": round(next_hoi_analyze_s, 3),
+        "hoi_infer_s": round(hoi_infer_s, 3),
         "decide_s": round(decide_s, 3),
         "frames_alarm": n_frames,
         "hoi_infer_calls": hoi_calls,
-        "hoi_ms_per_frame_wall": round(
-            1000.0 * float(hoi_timing.get("infer_wall_s") or 0.0) / max(1, n_frames),
-            1,
-        ),
+        "hoi_ms_per_frame_wall": round(1000.0 * hoi_infer_s / max(1, n_frames), 1),
         "hoi": hoi_timing,
     }
     result["exit_code"] = 0

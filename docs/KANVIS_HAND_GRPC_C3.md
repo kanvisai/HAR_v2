@@ -123,3 +123,24 @@ Si `needs_next_chunk` es true, C3 vuelve a llamar a `RunTheftFilter` cuando `chu
 ## 6. Ejemplo de respuesta del filtro
 
 La forma completa está en `docs/THEFT_CANDIDATE_FILTER_C3.md` §5. El `json` del RPC es ese objeto. `exit_code` viaja al lado, en `JsonReply`, no dentro del JSON.
+
+---
+
+## 7. Tiempos (timing) y despliegue
+
+Al arrancar el contenedor, el servicio **precarga HOI-DETR en GPU** (`kanvis-harhoi hoi warmup` en logs; ~15 s una vez). Ese coste **no** debe contarse en cada alarma.
+
+En `RunTheftFilter`, el bloque `timing` incluye:
+
+| Campo | Significado |
+|-------|-------------|
+| `wall_s` | Tiempo total del chunk |
+| `wall_s_excluding_hoi_worker_load` | `wall_s` menos carga del worker HOI **en esta petición** (0 si ya estaba caliente) |
+| `har_v3_s` | HAR v3 (poses, CPU; suele ser &lt;1 s) |
+| `hoi_infer_s` | Solo inferencia HOI (IPC + GPU), sin pose/crops |
+| `hoi.worker_reused` | `true` si el worker del deploy siguió vivo |
+| `hoi.worker_ready_s_at_process_start` | Carga del modelo al arrancar el proceso |
+| `hoi.worker_ready_s_this_request` | Carga HOI solo si hubo fallo/reinicio en esta llamada |
+| `hoi.infer_ipc_batches` / `hoi.batch_size` | Mensajes al worker vs crops por mensaje (`HOI_DETR_BATCH_SIZE`, probar 16–24 en RTX 5090) |
+
+Pasar el JSON de `RunHarV3` en `har_json` evita repetir HAR. El batch IPC reduce round-trips; el forward en GPU sigue siendo **una imagen por paso** hasta implementar batch tensor en el worker.

@@ -186,6 +186,8 @@ def main() -> int:
             _emit({"ok": True, "pong": True})
             continue
         if cmd == "infer_batch":
+            # IPC batch: one round-trip for N crops; GPU forward is still per-image until
+            # mmdet pipeline supports true tensor batching (target: 24 crops ~1s on RTX 5090).
             paths = msg.get("image_paths") or []
             if not paths:
                 _emit({"ok": True, "results": [], "infer_ms": 0.0})

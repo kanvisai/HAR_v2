@@ -123,6 +123,7 @@ def _flush_hoi_jobs(
             sharpness=job.sharp,
         )
         setattr(job.af, job.side, fused)
+    jobs.clear()
 
 
 def analyze_session(
@@ -151,6 +152,7 @@ def analyze_session(
     ptrace_cfg = cfg.get("practical_trace") or {}
     ev_cfg = cfg.get("events") or {}
     hoi_on = bool(hoi_cfg.get("enabled", False))
+    hoi_batch_cap = max(1, int(hoi_cfg.get("batch_size", 8))) if hoi_on else 1
 
     analyzed: list[AnalyzedFrame] = []
     hoi_jobs: list[_HoiJob] = []
@@ -287,6 +289,13 @@ def analyze_session(
                                 in_pocket=in_pocket,
                             )
                         )
+                        if len(hoi_jobs) >= hoi_batch_cap:
+                            _flush_hoi_jobs(
+                                hoi_jobs,
+                                hoi_cfg=hoi_cfg,
+                                h_cfg=h_cfg,
+                                fuse_vlm=fuse_vlm,
+                            )
                         continue
                 fused = fuse_hand_frame(
                     judges,

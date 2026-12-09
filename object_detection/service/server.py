@@ -172,8 +172,14 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                 sink = io.StringIO()
                 sys.stderr.write(f"RunHarV3 start chunk={chunk_id}\n")
                 sys.stderr.flush()
+                t_har = time.perf_counter()
                 with contextlib.redirect_stdout(sink):
                     report = har_v3_chunk_report(session_dir / chunk_id)
+                if isinstance(report, dict):
+                    report = {
+                        **report,
+                        "timing": {"wall_s": round(time.perf_counter() - t_har, 3)},
+                    }
                 if sink.getvalue():
                     sys.stderr.write(sink.getvalue())
                     if not sink.getvalue().endswith("\n"):
@@ -261,11 +267,16 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
             hoi = timing.get("hoi") if isinstance(timing.get("hoi"), dict) else {}
             sys.stderr.write(
                 f"RunTheftFilter timing wall={timing.get('wall_s')}s "
+                f"wall_no_worker_load={timing.get('wall_s_excluding_hoi_worker_load')}s "
+                f"har_v3_s={timing.get('har_v3_s')}s "
+                f"hoi_infer_s={timing.get('hoi_infer_s')}s "
                 f"hoi_device={hoi.get('device')} "
+                f"hoi_reused={hoi.get('worker_reused')} "
                 f"hoi_calls={timing.get('hoi_infer_calls')} "
-                f"ms_per_frame_wall={timing.get('hoi_ms_per_frame_wall')} "
-                f"worker_ready_s={hoi.get('worker_ready_s')} "
-                f"worker_start_attempts={hoi.get('worker_start_attempts')} "
+                f"hoi_ipc_batches={hoi.get('infer_ipc_batches')} "
+                f"batch_size={hoi.get('batch_size')} "
+                f"ms_per_infer_gpu={hoi.get('ms_per_infer_gpu')} "
+                f"worker_load_this_request={hoi.get('worker_ready_s_this_request')}s "
                 f"worker_start_error={hoi.get('worker_start_error')}\n"
             )
             sys.stderr.flush()

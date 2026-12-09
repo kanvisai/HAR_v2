@@ -125,9 +125,12 @@ def main(argv: list[str] | None = None) -> int:
         if timing:
             print(
                 f"timing  wall={timing.get('wall_s')}s  "
-                f"hoi_device={hoi.get('device')}  "
-                f"hoi_calls={timing.get('hoi_infer_calls')}  "
-                f"ms_per_frame_wall={timing.get('hoi_ms_per_frame_wall')}  "
+                f"wall_no_worker_load={timing.get('wall_s_excluding_hoi_worker_load')}s  "
+                f"har_v3={timing.get('har_v3_s')}s  "
+                f"hoi_infer={timing.get('hoi_infer_s')}s  "
+                f"hoi_reused={hoi.get('worker_reused')}  "
+                f"ipc_batches={hoi.get('infer_ipc_batches')}  "
+                f"batch_size={hoi.get('batch_size')}  "
                 f"ms_per_infer_gpu={hoi.get('ms_per_infer_gpu')}"
             )
         return 0

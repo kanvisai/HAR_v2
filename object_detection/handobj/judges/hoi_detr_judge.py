@@ -35,8 +35,9 @@ _client_key: tuple | None = None
 @dataclass
 class _InferStats:
     device: str = ""
-    worker_ready_s: float = 0.0
+    worker_ready_s_this_request: float = 0.0
     infer_calls: int = 0
+    infer_ipc_batches: int = 0
     infer_wall_s: float = 0.0
     infer_gpu_ms: float = 0.0
     infer_max_wall_s: float = 0.0
@@ -47,27 +48,37 @@ _infer_stats_lock = threading.Lock()
 _startup_error: str | None = None
 _startup_key: tuple | None = None
 _worker_start_attempts = 0
+_worker_ready_at_process_start: float = 0.0
+_request_baseline_attempts = 0
+_request_had_client = False
+_last_hoi_cfg: dict | None = None
 
 
 def reset_infer_counters() -> None:
     """Per-request HOI timing only; keeps the loaded worker alive."""
+    global _request_baseline_attempts, _request_had_client
+    with _lock:
+        _request_had_client = _client is not None
+        _request_baseline_attempts = _worker_start_attempts
     with _infer_stats_lock:
         _infer_stats.infer_calls = 0
+        _infer_stats.infer_ipc_batches = 0
         _infer_stats.infer_wall_s = 0.0
         _infer_stats.infer_gpu_ms = 0.0
         _infer_stats.infer_max_wall_s = 0.0
+        _infer_stats.worker_ready_s_this_request = 0.0
 
 
 def reset_infer_stats() -> None:
-    global _startup_error, _startup_key, _worker_start_attempts
+    global _startup_error, _startup_key, _worker_start_attempts, _worker_ready_at_process_start
     reset_infer_counters()
     with _infer_stats_lock:
         _infer_stats.device = ""
-        _infer_stats.worker_ready_s = 0.0
     with _lock:
         _startup_error = None
         _startup_key = None
         _worker_start_attempts = 0
+        _worker_ready_at_process_start = 0.0
 
 
 def infer_stats_snapshot() -> dict[str, Any]:
@@ -76,24 +87,35 @@ def infer_stats_snapshot() -> dict[str, Any]:
         calls = st.infer_calls
         frames_denom = max(1, calls)
         device = st.device
-        ready_s = st.worker_ready_s
         with _lock:
             if _client is not None:
                 device = device or _client.device
-                if not ready_s:
-                    ready_s = getattr(_client, "ready_elapsed_s", 0.0)
+            attempts_lifetime = _worker_start_attempts
+            attempts_request = max(0, attempts_lifetime - _request_baseline_attempts)
+            reused = bool(_request_had_client) and attempts_request == 0
+            ready_startup = _worker_ready_at_process_start
+            if not ready_startup and _client is not None:
+                ready_startup = float(getattr(_client, "ready_elapsed_s", 0.0) or 0.0)
         return {
             "device": device or None,
-            "worker_ready_s": round(ready_s, 3),
+            "worker_reused": reused,
             "worker_was_loaded": _client is not None,
-            "worker_start_attempts": _worker_start_attempts,
+            "worker_ready_s_this_request": round(st.worker_ready_s_this_request, 3),
+            "worker_ready_s_at_process_start": round(ready_startup, 3),
+            "worker_start_attempts_this_request": attempts_request,
+            "worker_start_attempts_lifetime": attempts_lifetime,
             "worker_start_error": _startup_error,
             "infer_calls": calls,
+            "infer_ipc_batches": st.infer_ipc_batches,
+            "batch_size": max(1, int((_last_hoi_cfg or {}).get("batch_size", 1))),
             "infer_wall_s": round(st.infer_wall_s, 3),
             "infer_gpu_ms_total": round(st.infer_gpu_ms, 1),
             "ms_per_infer_wall": round(1000.0 * st.infer_wall_s / frames_denom, 1) if calls else 0.0,
             "ms_per_infer_gpu": round(st.infer_gpu_ms / frames_denom, 1) if st.infer_gpu_ms else None,
             "infer_max_wall_s": round(st.infer_max_wall_s, 3),
+            # compat; prefer worker_ready_s_at_process_start / worker_reused
+            "worker_ready_s": round(ready_startup, 3),
+            "worker_start_attempts": attempts_lifetime,
         }
 
 
@@ -358,6 +380,7 @@ class _WorkerClient:
 
 def _get_client(cfg: dict) -> _WorkerClient:
     global _client, _client_key, _startup_error, _startup_key, _worker_start_attempts
+    global _worker_ready_at_process_start
     paths = resolve_paths(cfg)
     key = (
         str(paths["python_bin"]),
@@ -381,9 +404,13 @@ def _get_client(cfg: dict) -> _WorkerClient:
             _startup_error = str(exc)
             _startup_key = key
             raise
+        ready = float(client.ready_elapsed_s or 0.0)
         with _infer_stats_lock:
             _infer_stats.device = client.device
-            _infer_stats.worker_ready_s = client.ready_elapsed_s
+            if _worker_ready_at_process_start <= 0.0:
+                _worker_ready_at_process_start = ready
+            if _worker_start_attempts > _request_baseline_attempts:
+                _infer_stats.worker_ready_s_this_request = ready
         _startup_error = None
         _startup_key = None
         _client = client
@@ -415,6 +442,7 @@ def warmup_worker(cfg: dict | None = None) -> dict[str, Any]:
 def _record_infer_timings(resp: dict[str, Any], *, n_calls: int, wall_s: float) -> None:
     gpu_ms = float(resp.get("infer_ms") or 0.0) if isinstance(resp, dict) else 0.0
     with _infer_stats_lock:
+        _infer_stats.infer_ipc_batches += 1
         _infer_stats.infer_calls += n_calls
         _infer_stats.infer_wall_s += wall_s
         _infer_stats.infer_gpu_ms += gpu_ms
@@ -519,6 +547,8 @@ def run_hoi_detr_batch(
     if not available(cfg):
         err = {"reason": "hoi_detr_not_installed", "paths": _path_status(cfg)}
         return [JudgeResult("hoi_detr", "unknown", 0.0, extra=err) for _ in items]
+    global _last_hoi_cfg
+    _last_hoi_cfg = dict(cfg)
     batch_size = max(1, int(cfg.get("batch_size", 1)))
     out: list[JudgeResult] = []
     score_thr = float(cfg.get("score_thr", 0.3))
