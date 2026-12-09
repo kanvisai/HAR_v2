@@ -35,8 +35,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--next-chunk-status",
-        default="auto",
+        default=os.environ.get("KANVIS_SMOKE_NEXT_CHUNK_STATUS", "session_ended"),
         choices=("auto", "ready", "not_ready", "session_ended", "missing_on_disk", "invalid"),
+        help="session_ended = solo chunk de alarma (smoke más rápido); auto = también chunk_N+1 si está en MinIO",
     )
     parser.add_argument("--har-only", action="store_true", help="Solo RunHarV3")
     parser.add_argument("--out", type=Path, default=None, help="Escribir JSONs a este fichero")
@@ -86,6 +87,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.out:
             args.out.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return 0
+
+    print("\n=== RunTheftFilter ===", flush=True)
+    print(
+        "En curso (MinIO + HOI-DETR en GPU; suele tardar varios minutos, no está colgado). "
+        f"next_chunk_status={args.next_chunk_status!r}. "
+        "Progreso: ./deploy.sh logs",
+        flush=True,
+    )
 
     flt = stub.RunTheftFilter(
         pb.TheftFilterRequest(

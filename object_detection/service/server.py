@@ -170,6 +170,8 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                 from har_v3_export import har_v3_chunk_report
 
                 sink = io.StringIO()
+                sys.stderr.write(f"RunHarV3 start chunk={chunk_id}\n")
+                sys.stderr.flush()
                 with contextlib.redirect_stdout(sink):
                     report = har_v3_chunk_report(session_dir / chunk_id)
                 if sink.getvalue():
@@ -213,6 +215,12 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
         else:
             next_id = ""
 
+        sys.stderr.write(
+            f"RunTheftFilter start chunk={chunk_id} download={download} "
+            f"next_id={next_id!r} next_status={next_status!r}\n"
+        )
+        sys.stderr.flush()
+
         try:
             with self._workspace() as raw_dir:
                 session_dir = Path(raw_dir)
@@ -231,6 +239,8 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                 from theft_filter.run import run_chunk
 
                 next_dir = (session_dir / next_id) if include_next and next_id else None
+                sys.stderr.write(f"RunTheftFilter HOI start chunk={chunk_id}\n")
+                sys.stderr.flush()
                 with _GPU_LOCK:
                     result = run_chunk(
                         session_dir / chunk_id,
