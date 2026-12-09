@@ -107,11 +107,12 @@ if ! python -c "import mmcv; from mmcv.ops import RoIPool" 2>/dev/null; then
 fi
 
 if ! python -c "import mmdet" 2>/dev/null; then
-  log "pip install -e $HOI_ROOT"
+  log "instalando mmdet 2.25.3"
   pip install --no-cache-dir openmim
   mim install "mmdet==2.25.3" 2>/dev/null || pip install --no-cache-dir "mmdet==2.25.3"
-  pip install --no-cache-dir -e "$HOI_ROOT"
-  python <<'PY' || true
+fi
+
+python <<'PY' || true
 import os, re
 import mmdet
 p = os.path.join(os.path.dirname(mmdet.__file__), "__init__.py")
@@ -124,6 +125,10 @@ new, n = re.subn(pat, "assert mmcv_version >= digit_version(mmcv_minimum_version
 if n:
     open(p, "w", encoding="utf-8").write(new)
 PY
+
+if ! PYTHONPATH="$HOI_ROOT:$HOI_ROOT/demo${PYTHONPATH:+:$PYTHONPATH}" python -c "import projects" 2>/dev/null; then
+  log "pip install -e $HOI_ROOT (--no-build-isolation; setup.py importa torch)"
+  pip install --no-cache-dir --no-build-isolation -e "$HOI_ROOT"
 fi
 
 python -c "import torch; assert torch.cuda.is_available(), 'CUDA no disponible en el contenedor'"
