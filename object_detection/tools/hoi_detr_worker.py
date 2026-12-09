@@ -185,6 +185,31 @@ def main() -> int:
         if cmd == "ping":
             _emit({"ok": True, "pong": True})
             continue
+        if cmd == "infer_batch":
+            paths = msg.get("image_paths") or []
+            if not paths:
+                _emit({"ok": True, "results": [], "infer_ms": 0.0})
+                continue
+            score_thr = float(msg.get("score_thr", 0.3))
+            nms_iou = float(msg.get("nms_iou", 0.5))
+            batch_out = []
+            total_ms = 0.0
+            try:
+                for image_path in paths:
+                    image_path = str(image_path)
+                    if not Path(image_path).is_file():
+                        batch_out.append({"ok": False, "error": f"missing_file: {image_path}"})
+                        continue
+                    one = infer_image(
+                        model, pipeline, branch, image_path, device, score_thr, nms_iou
+                    )
+                    total_ms += float(one.get("infer_ms") or 0.0)
+                    batch_out.append(one)
+                _emit({"ok": True, "results": batch_out, "infer_ms": round(total_ms, 2)})
+            except Exception as exc:
+                traceback.print_exc()
+                _emit({"ok": False, "error": str(exc)})
+            continue
         if cmd != "infer":
             _emit({"ok": False, "error": f"unknown_cmd: {cmd}"})
             continue

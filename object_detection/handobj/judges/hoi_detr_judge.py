@@ -21,6 +21,7 @@ from handobj.judges.base import JudgeResult
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER_SCRIPT = ROOT / "tools" / "hoi_detr_worker.py"
+_TMP_CROP_DIR = "/dev/shm" if os.path.isdir("/dev/shm") else None
 _DEFAULT_CONFIG = (
     "projects/configs/co_dino_vit/"
     "co_dino_5scale_vit_large_coco_with_relation_only_all_losses_custom.py"
@@ -48,15 +49,21 @@ _startup_key: tuple | None = None
 _worker_start_attempts = 0
 
 
-def reset_infer_stats() -> None:
-    global _startup_error, _startup_key, _worker_start_attempts
+def reset_infer_counters() -> None:
+    """Per-request HOI timing only; keeps the loaded worker alive."""
     with _infer_stats_lock:
-        _infer_stats.device = ""
-        _infer_stats.worker_ready_s = 0.0
         _infer_stats.infer_calls = 0
         _infer_stats.infer_wall_s = 0.0
         _infer_stats.infer_gpu_ms = 0.0
         _infer_stats.infer_max_wall_s = 0.0
+
+
+def reset_infer_stats() -> None:
+    global _startup_error, _startup_key, _worker_start_attempts
+    reset_infer_counters()
+    with _infer_stats_lock:
+        _infer_stats.device = ""
+        _infer_stats.worker_ready_s = 0.0
     with _lock:
         _startup_error = None
         _startup_key = None
@@ -68,9 +75,17 @@ def infer_stats_snapshot() -> dict[str, Any]:
         st = _infer_stats
         calls = st.infer_calls
         frames_denom = max(1, calls)
+        device = st.device
+        ready_s = st.worker_ready_s
+        with _lock:
+            if _client is not None:
+                device = device or _client.device
+                if not ready_s:
+                    ready_s = getattr(_client, "ready_elapsed_s", 0.0)
         return {
-            "device": st.device or None,
-            "worker_ready_s": round(st.worker_ready_s, 3),
+            "device": device or None,
+            "worker_ready_s": round(ready_s, 3),
+            "worker_was_loaded": _client is not None,
             "worker_start_attempts": _worker_start_attempts,
             "worker_start_error": _startup_error,
             "infer_calls": calls,
@@ -244,6 +259,17 @@ class _WorkerClient:
         except json.JSONDecodeError as exc:
             return {"ok": False, "error": f"bad_worker_json: {exc}: {line[:200]}"}
 
+    def _write_crop_png(self, image_bgr: np.ndarray) -> str:
+        fd, path = tempfile.mkstemp(suffix=".png", dir=_TMP_CROP_DIR)
+        os.close(fd)
+        if not cv2.imwrite(path, image_bgr):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise OSError("crop_write_failed")
+        return path
+
     def infer(
         self,
         image_bgr: np.ndarray,
@@ -254,11 +280,8 @@ class _WorkerClient:
     ) -> dict[str, Any]:
         if self.proc.poll() is not None:
             return {"ok": False, "error": f"worker_exited_{self.proc.returncode}"}
-        fd, path = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
+        path = self._write_crop_png(image_bgr)
         try:
-            if not cv2.imwrite(path, image_bgr):
-                return {"ok": False, "error": "crop_write_failed"}
             assert self.proc.stdin is not None
             self.proc.stdin.write(
                 json.dumps(
@@ -278,6 +301,44 @@ class _WorkerClient:
                 os.unlink(path)
             except OSError:
                 pass
+
+    def infer_batch(
+        self,
+        images_bgr: list[np.ndarray],
+        *,
+        score_thr: float,
+        nms_iou: float,
+        timeout: float,
+    ) -> dict[str, Any]:
+        if self.proc.poll() is not None:
+            return {"ok": False, "error": f"worker_exited_{self.proc.returncode}"}
+        if not images_bgr:
+            return {"ok": True, "results": [], "infer_ms": 0.0}
+        paths: list[str] = []
+        try:
+            for img in images_bgr:
+                paths.append(self._write_crop_png(img))
+            assert self.proc.stdin is not None
+            per = max(60.0, timeout * len(paths))
+            self.proc.stdin.write(
+                json.dumps(
+                    {
+                        "cmd": "infer_batch",
+                        "image_paths": paths,
+                        "score_thr": score_thr,
+                        "nms_iou": nms_iou,
+                    }
+                )
+                + "\n"
+            )
+            self.proc.stdin.flush()
+            return self._readline(timeout=per)
+        finally:
+            for path in paths:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
     def close(self) -> None:
         if self.proc.poll() is not None:
@@ -346,63 +407,25 @@ def warmup_worker(cfg: dict | None = None) -> dict[str, Any]:
         return {"warmed": False, "reason": "disabled"}
     if not available(hoi_cfg):
         return {"warmed": False, "reason": "not_installed", "paths": _path_status(hoi_cfg)}
-    reset_infer_stats()
     _get_client(hoi_cfg)
     snap = infer_stats_snapshot()
     return {"warmed": True, **snap}
 
 
-def run_hoi_detr(
-    bgr: np.ndarray,
-    crop: WristCrop | None,
-    *,
-    cfg: dict,
+def _record_infer_timings(resp: dict[str, Any], *, n_calls: int, wall_s: float) -> None:
+    gpu_ms = float(resp.get("infer_ms") or 0.0) if isinstance(resp, dict) else 0.0
+    with _infer_stats_lock:
+        _infer_stats.infer_calls += n_calls
+        _infer_stats.infer_wall_s += wall_s
+        _infer_stats.infer_gpu_ms += gpu_ms
+        per = wall_s / max(1, n_calls)
+        if per > _infer_stats.infer_max_wall_s:
+            _infer_stats.infer_max_wall_s = per
+
+
+def _judge_from_hoi_response(
+    bgr: np.ndarray, crop: WristCrop, resp: dict[str, Any], *, cfg: dict
 ) -> JudgeResult:
-    if not cfg.get("enabled", True):
-        return JudgeResult("hoi_detr", "unknown", 0.0, extra={"disabled": True})
-    if crop is None:
-        return JudgeResult("hoi_detr", "unknown", 0.0, extra={"reason": "hand_not_visible"})
-    if not available(cfg):
-        return JudgeResult(
-            "hoi_detr",
-            "unknown",
-            0.0,
-            extra={"reason": "hoi_detr_not_installed", "paths": _path_status(cfg)},
-        )
-    try:
-        client = _get_client(cfg)
-        t0 = time.perf_counter()
-        resp = client.infer(
-            crop.image,
-            score_thr=float(cfg.get("score_thr", 0.3)),
-            nms_iou=float(cfg.get("nms_iou", 0.5)),
-            timeout=float(cfg.get("infer_timeout_s", 60)),
-        )
-        wall = time.perf_counter() - t0
-        gpu_ms = float(resp.get("infer_ms") or 0.0) if isinstance(resp, dict) else 0.0
-        with _infer_stats_lock:
-            _infer_stats.infer_calls += 1
-            _infer_stats.infer_wall_s += wall
-            _infer_stats.infer_gpu_ms += gpu_ms
-            if wall > _infer_stats.infer_max_wall_s:
-                _infer_stats.infer_max_wall_s = wall
-    except Exception as exc:
-        return JudgeResult(
-            "hoi_detr",
-            "unknown",
-            0.0,
-            extra={"reason": "hoi_detr_worker_error", "error": str(exc)[:300]},
-        )
-    if not resp.get("ok"):
-        return JudgeResult(
-            "hoi_detr",
-            "unknown",
-            0.0,
-            extra={
-                "reason": "hoi_detr_worker_error",
-                "error": str(resp.get("error", "infer_failed"))[:300],
-            },
-        )
     h_img, w_img = bgr.shape[:2]
     mapped: list[dict] = []
     for det in resp.get("detections") or []:
@@ -458,12 +481,7 @@ def run_hoi_detr(
             extra["hf_prob"] = prob
     if best_obj is None:
         extra["contact_state"] = "none"
-        return JudgeResult(
-            "hoi_detr",
-            "empty",
-            float(hand["score"]),
-            extra=extra,
-        )
+        return JudgeResult("hoi_detr", "empty", float(hand["score"]), extra=extra)
 
     extra["contact_state"] = "firstobject"
     extra["first_obj_score"] = float(best_obj.get("score", 0.0))
@@ -485,6 +503,125 @@ def run_hoi_detr(
         tuple(int(v) for v in best_obj["box"]),
         extra=extra,
     )
+
+
+def run_hoi_detr_batch(
+    items: list[tuple[np.ndarray, WristCrop]],
+    *,
+    cfg: dict,
+) -> list[JudgeResult]:
+    if not items:
+        return []
+    if not cfg.get("enabled", True):
+        return [
+            JudgeResult("hoi_detr", "unknown", 0.0, extra={"disabled": True}) for _ in items
+        ]
+    if not available(cfg):
+        err = {"reason": "hoi_detr_not_installed", "paths": _path_status(cfg)}
+        return [JudgeResult("hoi_detr", "unknown", 0.0, extra=err) for _ in items]
+    batch_size = max(1, int(cfg.get("batch_size", 1)))
+    out: list[JudgeResult] = []
+    score_thr = float(cfg.get("score_thr", 0.3))
+    nms_iou = float(cfg.get("nms_iou", 0.5))
+    timeout = float(cfg.get("infer_timeout_s", 60))
+    try:
+        client = _get_client(cfg)
+    except Exception as exc:
+        err = {"reason": "hoi_detr_worker_error", "error": str(exc)[:300]}
+        return [JudgeResult("hoi_detr", "unknown", 0.0, extra=err) for _ in items]
+    for start in range(0, len(items), batch_size):
+        chunk = items[start : start + batch_size]
+        images = [c.image for _, c in chunk]
+        t0 = time.perf_counter()
+        if len(chunk) == 1:
+            resp = client.infer(
+                images[0], score_thr=score_thr, nms_iou=nms_iou, timeout=timeout
+            )
+            if not resp.get("ok"):
+                err = {
+                    "reason": "hoi_detr_worker_error",
+                    "error": str(resp.get("error", "infer_failed"))[:300],
+                }
+                out.append(JudgeResult("hoi_detr", "unknown", 0.0, extra=err))
+                continue
+            _record_infer_timings(resp, n_calls=1, wall_s=time.perf_counter() - t0)
+            out.append(_judge_from_hoi_response(chunk[0][0], chunk[0][1], resp, cfg=cfg))
+            continue
+        resp = client.infer_batch(
+            images, score_thr=score_thr, nms_iou=nms_iou, timeout=timeout
+        )
+        wall = time.perf_counter() - t0
+        if not resp.get("ok"):
+            err = {
+                "reason": "hoi_detr_worker_error",
+                "error": str(resp.get("error", "infer_batch_failed"))[:300],
+            }
+            out.extend(JudgeResult("hoi_detr", "unknown", 0.0, extra=err) for _ in chunk)
+            continue
+        results = resp.get("results") or []
+        _record_infer_timings(resp, n_calls=len(chunk), wall_s=wall)
+        if len(results) != len(chunk):
+            err = {
+                "reason": "hoi_detr_worker_error",
+                "error": f"infer_batch_size_mismatch got {len(results)} want {len(chunk)}",
+            }
+            out.extend(JudgeResult("hoi_detr", "unknown", 0.0, extra=err) for _ in chunk)
+            continue
+        for (bgr, crop), one in zip(chunk, results):
+            if isinstance(one, dict) and one.get("ok") is False:
+                err = {"reason": "hoi_detr_worker_error", "error": str(one.get("error"))[:300]}
+                out.append(JudgeResult("hoi_detr", "unknown", 0.0, extra=err))
+            else:
+                out.append(_judge_from_hoi_response(bgr, crop, one, cfg=cfg))
+    return out
+
+
+def run_hoi_detr(
+    bgr: np.ndarray,
+    crop: WristCrop | None,
+    *,
+    cfg: dict,
+) -> JudgeResult:
+    if not cfg.get("enabled", True):
+        return JudgeResult("hoi_detr", "unknown", 0.0, extra={"disabled": True})
+    if crop is None:
+        return JudgeResult("hoi_detr", "unknown", 0.0, extra={"reason": "hand_not_visible"})
+    if not available(cfg):
+        return JudgeResult(
+            "hoi_detr",
+            "unknown",
+            0.0,
+            extra={"reason": "hoi_detr_not_installed", "paths": _path_status(cfg)},
+        )
+    try:
+        client = _get_client(cfg)
+        t0 = time.perf_counter()
+        resp = client.infer(
+            crop.image,
+            score_thr=float(cfg.get("score_thr", 0.3)),
+            nms_iou=float(cfg.get("nms_iou", 0.5)),
+            timeout=float(cfg.get("infer_timeout_s", 60)),
+        )
+        wall = time.perf_counter() - t0
+        _record_infer_timings(resp, n_calls=1, wall_s=wall)
+    except Exception as exc:
+        return JudgeResult(
+            "hoi_detr",
+            "unknown",
+            0.0,
+            extra={"reason": "hoi_detr_worker_error", "error": str(exc)[:300]},
+        )
+    if not resp.get("ok"):
+        return JudgeResult(
+            "hoi_detr",
+            "unknown",
+            0.0,
+            extra={
+                "reason": "hoi_detr_worker_error",
+                "error": str(resp.get("error", "infer_failed"))[:300],
+            },
+        )
+    return _judge_from_hoi_response(bgr, crop, resp, cfg=cfg)
 
 
 def _second_for_first(mapped: list[dict], fs: list[dict], first_idx: int) -> dict | None:

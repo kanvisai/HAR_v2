@@ -144,6 +144,14 @@ print_verify_report() {
     report "gRPC interno :50051" 1
   fi
 
+  if docker logs "$CONTAINER" 2>&1 | grep -q 'kanvis-harhoi hoi warmup device='; then
+    report "HOI precalentado (modelo en GPU)" 0
+  elif docker exec "$CONTAINER" env | grep -q '^KANVIS_SKIP_HOI_WARMUP=1'; then
+    report "HOI precalentado (omitido KANVIS_SKIP_HOI_WARMUP)" 0
+  else
+    report "HOI precalentado (modelo en GPU)" 1
+  fi
+
   echo ""
   if [[ "$fail" -eq 0 ]]; then
     echo "Deploy correcto. gRPC en el host: 127.0.0.1:${PORT}"

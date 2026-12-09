@@ -155,6 +155,10 @@ def _hoi_config() -> dict:
         val = os.environ.get(env_key, "").strip()
         if val:
             hoi[cfg_key] = val
+    batch = os.environ.get("HOI_DETR_BATCH_SIZE", "8").strip()
+    if batch.isdigit():
+        hoi["batch_size"] = max(1, int(batch))
+    hoi.setdefault("batch_size", 8)
     cfg.setdefault("judges", {}).setdefault("vlm", {})["enabled"] = False
     cfg.setdefault("judges", {}).setdefault("owlvit", {})["enabled"] = False
     return cfg
@@ -187,7 +191,7 @@ def run_chunk(
         return _fail(chunk_dir.name, "input_invalid", "no frames in chunk", exit_code=10)
 
     hoi_cfg = _hoi_config()
-    hoi_detr_judge.reset_infer_stats()
+    hoi_detr_judge.reset_infer_counters()
     try:
         t0 = time.perf_counter()
         alarm_analysis = _analyze(alarm_clip, hoi_cfg)

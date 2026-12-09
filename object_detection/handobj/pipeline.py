@@ -17,7 +17,7 @@ from handobj.geometry.hand_roi import hand_roi
 from handobj.io.session_loader import FrameItem, SessionClip
 from handobj.io.video_frames import VideoFrameReader
 from handobj.geometry.visibility import hand_not_visible_reason
-from handobj.geometry.wrist_crop import WristHoldTracker, build_wrist_crop
+from handobj.geometry.wrist_crop import WristCrop, WristHoldTracker, build_wrist_crop
 from handobj.judges import heuristic_judge, hoi_detr_judge, owlvit_judge, vlm_judge
 from handobj.quality.sharpness import laplacian_variance
 from handobj.events.infer_events import infer_session_events
@@ -86,6 +86,45 @@ class SessionAnalysis:
         return out
 
 
+@dataclass
+class _HoiJob:
+    af: AnalyzedFrame
+    side: str
+    bgr: np.ndarray
+    crop: WristCrop
+    roi: tuple[int, int, int, int]
+    sharp: float
+    in_pocket: bool
+
+
+def _flush_hoi_jobs(
+    jobs: list[_HoiJob],
+    *,
+    hoi_cfg: dict,
+    h_cfg: dict,
+    fuse_vlm: dict,
+) -> None:
+    if not jobs:
+        return
+    results = hoi_detr_judge.run_hoi_detr_batch(
+        [(j.bgr, j.crop) for j in jobs],
+        cfg=hoi_cfg,
+    )
+    for job, hoi_jr in zip(jobs, results):
+        judges = []
+        if h_cfg.get("enabled", False):
+            judges.append(heuristic_judge.run_heuristic(job.bgr, job.roi, cfg=h_cfg))
+        judges.append(hoi_jr)
+        fused = fuse_hand_frame(
+            judges,
+            cfg=fuse_vlm,
+            wrist_in_pocket=job.in_pocket,
+            hand_visible=True,
+            sharpness=job.sharp,
+        )
+        setattr(job.af, job.side, fused)
+
+
 def analyze_session(
     clip: SessionClip,
     *,
@@ -114,6 +153,7 @@ def analyze_session(
     hoi_on = bool(hoi_cfg.get("enabled", False))
 
     analyzed: list[AnalyzedFrame] = []
+    hoi_jobs: list[_HoiJob] = []
     n = len(clip.frames)
     temporal_n = max(1, int(v_cfg.get("temporal_frames", 1)))
     strip_history: deque = deque(maxlen=temporal_n)
@@ -236,9 +276,18 @@ def analyze_session(
                 if hoi_on:
                     crop = crop_l if side == "left" else crop_r
                     if crop is not None:
-                        judges.append(
-                            hoi_detr_judge.run_hoi_detr(bgr, crop, cfg=hoi_cfg)
+                        hoi_jobs.append(
+                            _HoiJob(
+                                af=af,
+                                side=side,
+                                bgr=bgr,
+                                crop=crop,
+                                roi=roi,
+                                sharp=sharp,
+                                in_pocket=in_pocket,
+                            )
                         )
+                        continue
                 fused = fuse_hand_frame(
                     judges,
                     cfg=fuse_vlm,
@@ -248,6 +297,7 @@ def analyze_session(
                 )
                 setattr(af, side, fused)
             analyzed.append(af)
+        _flush_hoi_jobs(hoi_jobs, hoi_cfg=hoi_cfg, h_cfg=h_cfg, fuse_vlm=fuse_vlm)
     finally:
         frame_reader.close()
     if progress:
