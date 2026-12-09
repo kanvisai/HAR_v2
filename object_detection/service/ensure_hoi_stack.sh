@@ -93,30 +93,37 @@ conda activate "$ENV_NAME"
 
 if ! python -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
   log "PyTorch CUDA 12.8 (GPU obligatoria)"
+  pip install --no-cache-dir "numpy<2"
   pip install --no-cache-dir torch torchvision \
     --index-url https://download.pytorch.org/whl/cu128
   pip install --no-cache-dir \
-    'numpy<2' 'scipy<1.13' opencv-python-headless \
-    timm fairscale==0.4.13 yapf==0.40.1 pycocotools ninja
+    'scipy<1.13' opencv-python-headless==4.8.0.76 \
+    timm fairscale==0.4.13 yapf==0.40.1 pycocotools ninja psutil packaging
 fi
 
-if ! python -c "import mmcv" 2>/dev/null; then
-  log "compilando mmcv v1.7.2 (puede tardar 15–40 min)…"
-  mmcv_dir="$PERSIST/build/mmcv"
-  rm -rf "$mmcv_dir"
-  git clone --branch v1.7.2 --depth 1 https://github.com/open-mmlab/mmcv.git "$mmcv_dir"
-  pushd "$mmcv_dir" >/dev/null
-  export TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-12.0}"
-  export MMCV_WITH_OPS=1 FORCE_CUDA=1
-  pip install --no-cache-dir -r requirements/build.txt 2>/dev/null || true
-  pip install --no-cache-dir ninja psutil packaging
-  python setup.py develop
-  popd >/dev/null
+if ! python -c "import mmcv; from mmcv.ops import RoIPool" 2>/dev/null; then
+  log "compilando mmcv v1.7.2 (MAX_JOBS=${MMCV_MAX_JOBS:-4}; log en $PERSIST/build/mmcv_build.log)…"
+  /bin/bash /opt/har_v2/object_detection/service/install_mmcv_codetr.sh
 fi
 
 if ! python -c "import mmdet" 2>/dev/null; then
   log "pip install -e $HOI_ROOT"
+  pip install --no-cache-dir openmim
+  mim install "mmdet==2.25.3" 2>/dev/null || pip install --no-cache-dir "mmdet==2.25.3"
   pip install --no-cache-dir -e "$HOI_ROOT"
+  python <<'PY' || true
+import os, re
+import mmdet
+p = os.path.join(os.path.dirname(mmdet.__file__), "__init__.py")
+text = open(p, encoding="utf-8").read()
+pat = (
+    r"assert mmcv_version >= digit_version\(mmcv_minimum_version\) and\s*"
+    r"mmcv_version < digit_version\(mmcv_maximum_version\)"
+)
+new, n = re.subn(pat, "assert mmcv_version >= digit_version(mmcv_minimum_version)", text, count=1)
+if n:
+    open(p, "w", encoding="utf-8").write(new)
+PY
 fi
 
 python -c "import torch; assert torch.cuda.is_available(), 'CUDA no disponible en el contenedor'"

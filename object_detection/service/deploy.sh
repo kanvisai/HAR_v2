@@ -38,6 +38,7 @@ Comandos:
   logs                  docker logs -f
   verify                Comprueba contenedor + HOI + gRPC (sin llamar a MinIO)
   recover-miniforge     Borra Miniforge a medias en el volumen y relanza up
+  recover-mmcv            Borra build de mmcv fallido y relanza up (conserva checkpoint)
   smoke <sesión> <chunk>   Prueba MinIO real (gRPC dentro del contenedor en marcha)
   smoke --on-host ...      Igual pero con python3 del host (requiere pip install grpcio)
   smoke-local           pytest sin MinIO (4 tests en memoria)
@@ -229,6 +230,15 @@ cmd_verify() {
   print_verify_report
 }
 
+cmd_recover_mmcv() {
+  DATA_VOL="${KANVIS_HARHOI_DATA_VOLUME:-kanvis-harhoi-data}"
+  echo "==> limpiando mmcv fallido + stamp (conserva checkpoint y miniforge)"
+  docker rm -f "$CONTAINER" 2>/dev/null || true
+  docker run --rm -v "${DATA_VOL}:/p" alpine sh -c \
+    'rm -rf /p/build/mmcv /p/build/mmcv_build.log /p/build/mmcv_compile_fail.log; rm -f /p/miniforge3/envs/codetr/.kanvis_hoi_stack_ready'
+  cmd_up "$@"
+}
+
 cmd_recover_miniforge() {
   DATA_VOL="${KANVIS_HARHOI_DATA_VOLUME:-kanvis-harhoi-data}"
   echo "==> borrando Miniforge incompleto en volumen $DATA_VOL (se conserva HOI-DETR + checkpoint)"
@@ -297,6 +307,7 @@ case "${1:-}" in
   logs) cmd_logs ;;
   verify) cmd_verify ;;
   recover-miniforge) shift; cmd_recover_miniforge "$@" ;;
+  recover-mmcv) shift; cmd_recover_mmcv "$@" ;;
   smoke) shift; cmd_smoke "$@" ;;
   smoke-local) cmd_smoke_local ;;
   smoke-docker) cmd_smoke_docker ;;
