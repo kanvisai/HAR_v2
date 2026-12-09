@@ -32,7 +32,13 @@ def _decode_queries(
     topk_boxes = bbox_cxcywh_to_xyxy(dec_boxes[flat_qidx]) * factor
 
     nms_cfg = dict(type="soft_nms", iou_threshold=nms_iou, min_score=score_thr)
-    _, keep = batched_nms(topk_boxes, flat_scores, flat_labels, nms_cfg)
+    # mmcv soft_nms CUDA op requires float32; autocast leaves half tensors here.
+    _, keep = batched_nms(
+        topk_boxes.float(),
+        flat_scores.float(),
+        flat_labels,
+        nms_cfg,
+    )
 
     sf = np.array(img_meta.get("scale_factor", 1.0), dtype=np.float32).ravel()
     if sf.size == 1:

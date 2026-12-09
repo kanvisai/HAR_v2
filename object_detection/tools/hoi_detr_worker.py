@@ -38,6 +38,34 @@ def _prepare_paths(repo: Path) -> None:
     os.chdir(repo)
 
 
+def _patch_mmcv_nms_fp32() -> None:
+    """soft_nms in mmcv fails on float16 boxes/scores under HOI_DETR_FP16 autocast."""
+    import mmcv.ops.nms as nms_mod
+
+    if getattr(nms_mod, "_kanvis_fp32_batched_nms", False):
+        return
+
+    import torch
+
+    _orig = nms_mod.batched_nms
+
+    def batched_nms(boxes, scores, idxs, nms_cfg, class_agnostic=False):
+        if torch.is_tensor(boxes) and boxes.dtype == torch.float16:
+            boxes = boxes.float()
+        if torch.is_tensor(scores) and scores.dtype == torch.float16:
+            scores = scores.float()
+        return _orig(boxes, scores, idxs, nms_cfg, class_agnostic=class_agnostic)
+
+    nms_mod.batched_nms = batched_nms  # type: ignore[method-assign]
+    nms_mod._kanvis_fp32_batched_nms = True
+    try:
+        from mmcv.ops import nms as nms_ops
+
+        nms_ops.batched_nms = batched_nms  # type: ignore[attr-defined]
+    except ImportError:
+        pass
+
+
 def _box_list(box) -> list[float]:
     arr = box.tolist() if hasattr(box, "tolist") else list(box)
     return [float(x) for x in arr]
@@ -47,6 +75,7 @@ def build_model(repo: Path, config: str, checkpoint: str, device: str):
     _prepare_paths(repo)
     import importlib
 
+    _patch_mmcv_nms_fp32()
     from mmdet.apis import init_detector
     from mmdet.datasets.pipelines import Compose
 
