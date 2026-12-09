@@ -20,14 +20,31 @@ if [[ -f "$STAMP" ]] && [[ -x "$PYTHON" ]] && [[ -f "$CKPT" ]]; then
   exit 0
 fi
 
-mkdir -p "$PERSIST" "$(dirname "$HOI_ROOT")" "$(dirname "$CKPT")"
+mkdir -p "$PERSIST" "$(dirname "$HOI_ROOT")"
 
-if [[ ! -d "$HOI_ROOT/.git" ]]; then
+ensure_hoi_repo() {
+  if [[ -d "$HOI_ROOT/.git" ]]; then
+    log "repo HOI-DETR ya presente: $HOI_ROOT"
+    return 0
+  fi
+  if [[ -d "$HOI_ROOT/mmdet" ]] || [[ -d "$HOI_ROOT/projects" ]]; then
+    log "código HOI-DETR en $HOI_ROOT (sin .git); se reutiliza"
+    return 0
+  fi
+  if [[ -e "$HOI_ROOT" ]]; then
+    if [[ -z "$(ls -A "$HOI_ROOT" 2>/dev/null || true)" ]]; then
+      rmdir "$HOI_ROOT" 2>/dev/null || rm -rf "$HOI_ROOT"
+    else
+      log "AVISO: $HOI_ROOT existe pero no es un clone (p. ej. solo checkpoints vacíos); se limpia"
+      rm -rf "$HOI_ROOT"
+    fi
+  fi
   log "clonando HOI-DETR → $HOI_ROOT"
   git clone --depth 1 "$HOI_REPO" "$HOI_ROOT"
-else
-  log "repo HOI-DETR ya presente: $HOI_ROOT"
-fi
+}
+
+ensure_hoi_repo
+mkdir -p "$(dirname "$CKPT")"
 
 min_ckpt_bytes=5000000000
 if [[ -f "$CKPT" ]] && [[ "$(stat -c%s "$CKPT" 2>/dev/null || echo 0)" -gt "$min_ckpt_bytes" ]]; then
