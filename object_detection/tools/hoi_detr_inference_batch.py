@@ -82,32 +82,61 @@ def _tensor_from_dc(item):
     raise TypeError(f"cannot unpack image batch from {type(item)!r}")
 
 
-def _meta_list_from_collate(meta_field, n: int) -> list:
+def _flatten_img_metas(meta_field, n: int) -> list:
+    """Return list of n meta dicts from mmcv collate output."""
     from mmcv.parallel import DataContainer
 
-    if isinstance(meta_field, DataContainer):
-        meta_field = meta_field.data
-    if isinstance(meta_field, list) and meta_field and isinstance(meta_field[0], dict):
-        return meta_field
-    if isinstance(meta_field, list) and len(meta_field) == 1 and isinstance(meta_field[0], list):
-        return meta_field[0]
-    if isinstance(meta_field, list) and len(meta_field) == n:
-        out = []
-        for m in meta_field:
+    cur = meta_field
+    if isinstance(cur, DataContainer):
+        cur = cur.data
+
+    if isinstance(cur, list) and len(cur) == 1 and isinstance(cur[0], DataContainer):
+        packed = cur[0].data
+        if isinstance(packed, list) and packed:
+            if isinstance(packed[0], dict):
+                cur = packed
+            elif isinstance(packed[0], list) and packed[0] and isinstance(packed[0][0], dict):
+                cur = packed[0]
+
+    # mmdet.apis.inference_detector batch path (one DC per GPU)
+    if isinstance(cur, list) and cur and isinstance(cur[0], DataContainer):
+        if len(cur) == 1:
+            packed = cur[0].data
+            if isinstance(packed, list) and packed and isinstance(packed[0], dict):
+                cur = packed
+            else:
+                cur = [cur[0].data[0]]
+        else:
+            cur = [m.data[0] for m in cur]
+
+    if isinstance(cur, list) and len(cur) == 1:
+        inner = cur[0]
+        if isinstance(inner, DataContainer):
+            inner = inner.data
+        if isinstance(inner, list) and inner and isinstance(inner[0], dict):
+            cur = inner
+        elif isinstance(inner, list) and len(inner) == 1 and isinstance(inner[0], list):
+            cur = inner[0]
+
+    if isinstance(cur, list) and cur and isinstance(cur[0], dict):
+        return cur
+
+    if isinstance(cur, list) and len(cur) == n:
+        out: list = []
+        for m in cur:
             if isinstance(m, DataContainer):
                 m = m.data
             if isinstance(m, list):
                 out.extend(m)
-            else:
+            elif isinstance(m, dict):
                 out.append(m)
-        return out
-    if isinstance(meta_field, list) and meta_field:
-        first = meta_field[0]
-        if isinstance(first, DataContainer):
-            first = first.data
-        if isinstance(first, list) and first and isinstance(first[0], dict):
-            return first
-    raise TypeError(f"cannot unpack img_metas (n={n}, type={type(meta_field)!r})")
+        if len(out) == n:
+            return out
+
+    raise TypeError(
+        f"cannot unpack img_metas (n={n}, "
+        f"shape={type(meta_field)!r} len={len(meta_field) if isinstance(meta_field, list) else '—'})"
+    )
 
 
 def _prepare_collated_batch(data: dict, n: int) -> None:
@@ -115,32 +144,36 @@ def _prepare_collated_batch(data: dict, n: int) -> None:
     import torch
     from mmcv.parallel import DataContainer
 
+    metas = _flatten_img_metas(data["img_metas"], n)
     imgs = data["img"]
-    metas = _meta_list_from_collate(data["img_metas"], n)
 
-    if isinstance(imgs, DataContainer):
-        img_tensor = _tensor_from_dc(imgs)
-    elif isinstance(imgs, list):
+    # mmdet unwrap images (one DataContainer per GPU)
+    if isinstance(imgs, list) and imgs and isinstance(imgs[0], DataContainer):
         if len(imgs) == 1:
-            img_tensor = _tensor_from_dc(imgs[0])
+            imgs = [imgs[0].data[0]]
         elif len(imgs) == n:
-            tensors = [_tensor_from_dc(x) for x in imgs]
-            for t in tensors:
-                if t.dim() != 3:
-                    raise RuntimeError(f"per-image tensor rank {t.dim()} expected 3")
-            img_tensor = torch.stack(tensors, dim=0)
-        else:
-            # mmdet: one DataContainer per GPU — .data[0] is the full [N,C,H,W] tensor
-            img_tensor = _tensor_from_dc(imgs[0])
+            imgs = [torch.stack([dc.data[0] for dc in data["img"]], dim=0)]
+    elif isinstance(imgs, DataContainer):
+        imgs = [_tensor_from_dc(imgs)]
+
+    if isinstance(imgs, list) and len(imgs) == 1:
+        img_tensor = imgs[0]
+        if not torch.is_tensor(img_tensor):
+            img_tensor = _tensor_from_dc(img_tensor)
+    elif isinstance(imgs, list) and len(imgs) == n:
+        tensors = [_tensor_from_dc(x) for x in imgs]
+        img_tensor = torch.stack(tensors, dim=0)
     else:
-        raise TypeError(type(imgs))
+        raise TypeError(
+            f"unexpected img batch layout len="
+            f"{len(imgs) if isinstance(imgs, list) else type(imgs)!r}"
+        )
 
     if img_tensor.dim() == 3:
         img_tensor = img_tensor.unsqueeze(0)
     if int(img_tensor.shape[0]) != n:
         raise RuntimeError(
-            f"batch meta mismatch: {len(metas)} metas vs {int(img_tensor.shape[0])} images "
-            f"(collate img list len={len(imgs) if isinstance(imgs, list) else 'dc'})"
+            f"batch meta mismatch: {len(metas)} metas vs {int(img_tensor.shape[0])} images"
         )
 
     data["img"] = [img_tensor]
