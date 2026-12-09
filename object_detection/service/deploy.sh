@@ -36,14 +36,15 @@ Comandos:
   restart [--build]     down + up
   status                Estado del contenedor
   logs                  docker logs -f
-  smoke <sesión> <chunk>   Prueba MinIO real vía gRPC (ej. ./deploy.sh smoke 6f0c2a chunk_003)
+  smoke <sesión> <chunk>   Prueba MinIO real (gRPC dentro del contenedor en marcha)
+  smoke --on-host ...      Igual pero con python3 del host (requiere pip install grpcio)
   smoke-local           pytest sin MinIO (4 tests en memoria)
   smoke-docker          smoke-local dentro de la imagen (sin MinIO)
 
 Variables (en .env):
   MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_SECURE
-  HOI_DETR_HOST_ROOT, HOI_DETR_HOST_PYTHON_PREFIX
   KANVIS_MINIO_BUCKET, KANVIS_SESSION_PREFIX_TEMPLATE (default sessions/{id})
+  KANVIS_HARHOI_DATA_VOLUME (volumen Docker para HOI-DETR + Miniforge + checkpoint)
 EOF
 }
 
@@ -58,22 +59,13 @@ need_minio_env() {
   [[ "$miss" -eq 0 ]] || exit 1
 }
 
-need_hoi_mounts() {
-  if [[ -z "${HOI_DETR_HOST_ROOT:-}" ]] || [[ ! -d "${HOI_DETR_HOST_ROOT}" ]]; then
-    echo "AVISO: HOI_DETR_HOST_ROOT no existe — RunHarV3 sí, RunTheftFilter fallará sin HOI." >&2
-  fi
-  if [[ -z "${HOI_DETR_HOST_PYTHON_PREFIX:-}" ]] || [[ ! -x "${HOI_DETR_HOST_PYTHON_PREFIX}/bin/python" ]]; then
-    echo "AVISO: HOI_DETR_HOST_PYTHON_PREFIX sin bin/python — HOI no arrancará." >&2
-  fi
-}
-
 cmd_up() {
   local do_build=0
   if [[ "${1:-}" == "--build" ]]; then
     do_build=1
   fi
   need_minio_env
-  need_hoi_mounts
+  DATA_VOL="${KANVIS_HARHOI_DATA_VOLUME:-kanvis-harhoi-data}"
   if [[ "$do_build" -eq 1 ]] || ! docker image inspect "$IMAGE" &>/dev/null; then
     echo "==> docker build $IMAGE"
     docker build -f "$DOCKERFILE" -t "$IMAGE" "$REPO_ROOT"
@@ -91,22 +83,17 @@ cmd_up() {
     -e MINIO_ACCESS_KEY
     -e MINIO_SECRET_KEY
     -e "MINIO_SECURE=${MINIO_SECURE:-0}"
-    -e HOI_DETR_ROOT=/opt/HOI-DETR
-    -e HOI_DETR_CHECKPOINT=/opt/HOI-DETR/checkpoints/epoch_5.pth
-    -e HOI_DETR_PYTHON=/opt/hoi-python/bin/python
+    -e KANVIS_HARHOI_PERSIST=/opt/kanvis-harhoi-persist
     -e HOI_DETR_DEVICE=cuda:0
     -e KANVIS_HAND_PORT=50051
+    -e TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-12.0}"
+    -v "${DATA_VOL}:/opt/kanvis-harhoi-persist"
   )
-  if [[ -n "${HOI_DETR_HOST_ROOT:-}" ]] && [[ -d "${HOI_DETR_HOST_ROOT}" ]]; then
-    run_args+=(-v "${HOI_DETR_HOST_ROOT}:/opt/HOI-DETR:ro")
-  fi
-  if [[ -n "${HOI_DETR_HOST_PYTHON_PREFIX:-}" ]] && [[ -d "${HOI_DETR_HOST_PYTHON_PREFIX}" ]]; then
-    run_args+=(-v "${HOI_DETR_HOST_PYTHON_PREFIX}:/opt/hoi-python:ro")
-  fi
   run_args+=("$IMAGE")
   echo "==> docker ${run_args[*]}"
   docker "${run_args[@]}"
   echo "==> escuchando en 127.0.0.1:${PORT}"
+  echo "    la 1ª vez el entrypoint clona HOI-DETR, baja ~5.5 GB y compila mmcv: ./deploy.sh logs"
   echo "    prueba: ./deploy.sh smoke <session_id> chunk_003"
 }
 
@@ -124,19 +111,41 @@ cmd_logs() {
 }
 
 cmd_smoke() {
+  local on_host=0
+  if [[ "${1:-}" == "--on-host" ]]; then
+    on_host=1
+    shift
+  fi
   if [[ $# -lt 2 ]]; then
-    echo "Uso: $(basename "$0") smoke <session_id|prefijo> <chunk_003>" >&2
+    echo "Uso: $(basename "$0") smoke [--on-host] <session_id|prefijo> <chunk_003>" >&2
     exit 2
   fi
-  export KANVIS_HAND_HOST="${KANVIS_HAND_HOST:-127.0.0.1}"
-  export KANVIS_HAND_PORT="$PORT"
-  export KANVIS_MINIO_BUCKET="${KANVIS_MINIO_BUCKET:-pilot}"
-  PYTHON="${SMOKE_PYTHON:-python3}"
-  if ! "$PYTHON" -c "import grpc" 2>/dev/null; then
-    echo "ERROR: hace falta grpcio en el host para smoke (pip install grpcio)" >&2
+  export KANVIS_MINIO_BUCKET="${KANVIS_MINIO_BUCKET:-kanvis-chunks}"
+  export KANVIS_SESSION_PREFIX_TEMPLATE="${KANVIS_SESSION_PREFIX_TEMPLATE:-sessions/{id}}"
+  local smoke_args=(--host 127.0.0.1 --port 50051 "$1" "$2" "${@:3}")
+
+  if [[ "$on_host" -eq 1 ]]; then
+    export KANVIS_HARHOI_PORT="$PORT"
+    PYTHON="${SMOKE_PYTHON:-python3}"
+    if ! "$PYTHON" -c "import grpc" 2>/dev/null; then
+      echo "ERROR: hace falta grpcio en el host (pip install grpcio) o quita --on-host" >&2
+      exit 1
+    fi
+    "$PYTHON" "$SERVICE_DIR/smoke_minio.py" --host 127.0.0.1 --port "$PORT" "$1" "$2" "${@:3}"
+    return
+  fi
+
+  if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
     exit 1
   fi
-  "$PYTHON" "$SERVICE_DIR/smoke_minio.py" "$1" "$2" "${@:3}"
+  echo "==> smoke vía docker exec $CONTAINER (gRPC 127.0.0.1:50051)"
+  docker exec \
+    -e KANVIS_MINIO_BUCKET \
+    -e KANVIS_SESSION_PREFIX_TEMPLATE \
+    "$CONTAINER" \
+    python3 /opt/har_v2/object_detection/service/smoke_minio.py \
+    "${smoke_args[@]}"
 }
 
 cmd_smoke_local() {

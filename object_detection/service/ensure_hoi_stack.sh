@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Idempotent HOI-DETR + Miniforge codetr inside the GPU container (RTX 5090 / sm_120).
+set -euo pipefail
+
+PERSIST="${KANVIS_HARHOI_PERSIST:-/opt/kanvis-harhoi-persist}"
+HOI_ROOT="${HOI_DETR_ROOT:-$PERSIST/HOI-DETR}"
+MINIFORGE="${MINIFORGE_ROOT:-$PERSIST/miniforge3}"
+ENV_NAME="${HOI_CONDA_ENV:-codetr}"
+PYTHON="$MINIFORGE/envs/$ENV_NAME/bin/python"
+STAMP="$MINIFORGE/envs/$ENV_NAME/.kanvis_hoi_stack_ready"
+CKPT="${HOI_DETR_CHECKPOINT:-$HOI_ROOT/checkpoints/epoch_5.pth}"
+CKPT_URL="${HOI_DETR_CHECKPOINT_URL:-https://huggingface.co/ahmaddarkhalil/hoi-detr/resolve/main/epoch_5.pth}"
+HOI_REPO="${HOI_DETR_GIT_URL:-https://github.com/AhmadDarKhalil/HOI-DETR.git}"
+MINIFORGE_INSTALLER="${MINIFORGE_INSTALLER_URL:-https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh}"
+
+log() { echo "[bootstrap] $*" >&2; }
+
+if [[ -f "$STAMP" ]] && [[ -x "$PYTHON" ]] && [[ -f "$CKPT" ]]; then
+  log "listo ($STAMP)"
+  exit 0
+fi
+
+mkdir -p "$PERSIST" "$(dirname "$HOI_ROOT")" "$(dirname "$CKPT")"
+
+if [[ ! -d "$HOI_ROOT/.git" ]]; then
+  log "clonando HOI-DETR → $HOI_ROOT"
+  git clone --depth 1 "$HOI_REPO" "$HOI_ROOT"
+else
+  log "repo HOI-DETR ya presente: $HOI_ROOT"
+fi
+
+min_ckpt_bytes=5000000000
+if [[ -f "$CKPT" ]] && [[ "$(stat -c%s "$CKPT" 2>/dev/null || echo 0)" -gt "$min_ckpt_bytes" ]]; then
+  log "checkpoint ya presente: $CKPT"
+else
+  log "descargando epoch_5.pth (~5.5 GiB) → $CKPT"
+  if command -v aria2c >/dev/null; then
+    aria2c -c -x 16 -s 16 -k 1M --file-allocation=none \
+      -d "$(dirname "$CKPT")" -o "$(basename "$CKPT")" "$CKPT_URL"
+  elif command -v wget >/dev/null; then
+    wget -c -O "$CKPT" "$CKPT_URL"
+  else
+    curl -L -C - -o "$CKPT" "$CKPT_URL"
+  fi
+fi
+
+if [[ ! -x "$MINIFORGE/bin/conda" ]]; then
+  log "instalando Miniforge3 → $MINIFORGE"
+  tmp="$(mktemp)"
+  curl -fsSL "$MINIFORGE_INSTALLER" -o "$tmp"
+  bash "$tmp" -b -p "$MINIFORGE"
+  rm -f "$tmp"
+fi
+
+# shellcheck disable=SC1091
+source "$MINIFORGE/etc/profile.d/conda.sh"
+
+if [[ ! -x "$PYTHON" ]]; then
+  log "creando entorno conda $ENV_NAME (python 3.10)"
+  conda create -n "$ENV_NAME" python=3.10 -y
+fi
+conda activate "$ENV_NAME"
+
+if ! python -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
+  log "PyTorch CUDA 12.8 (GPU obligatoria)"
+  pip install --no-cache-dir torch torchvision \
+    --index-url https://download.pytorch.org/whl/cu128
+  pip install --no-cache-dir \
+    'numpy<2' 'scipy<1.13' opencv-python-headless \
+    timm fairscale==0.4.13 yapf==0.40.1 pycocotools ninja
+fi
+
+if ! python -c "import mmcv" 2>/dev/null; then
+  log "compilando mmcv v1.7.2 (puede tardar 15–40 min)…"
+  mmcv_dir="$PERSIST/build/mmcv"
+  rm -rf "$mmcv_dir"
+  git clone --branch v1.7.2 --depth 1 https://github.com/open-mmlab/mmcv.git "$mmcv_dir"
+  pushd "$mmcv_dir" >/dev/null
+  export TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-12.0}"
+  export MMCV_WITH_OPS=1 FORCE_CUDA=1
+  pip install --no-cache-dir -r requirements/build.txt 2>/dev/null || true
+  pip install --no-cache-dir ninja psutil packaging
+  python setup.py develop
+  popd >/dev/null
+fi
+
+if ! python -c "import mmdet" 2>/dev/null; then
+  log "pip install -e $HOI_ROOT"
+  pip install --no-cache-dir -e "$HOI_ROOT"
+fi
+
+python -c "import torch; assert torch.cuda.is_available(), 'CUDA no disponible en el contenedor'"
+python -c "import mmcv, mmdet; print('mmcv', mmcv.__version__, 'mmdet', mmdet.__version__)"
+
+mkdir -p "$(dirname "$STAMP")"
+date -Iseconds >"$STAMP"
+log "bootstrap completo — HOI_DETR_PYTHON=$PYTHON"

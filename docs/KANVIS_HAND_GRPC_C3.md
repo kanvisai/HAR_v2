@@ -37,35 +37,19 @@ Build desde la raíz del repo `HAR_v2`:
 docker build -f object_detection/service/Dockerfile -t kanvis-harhoi:1.0.0 .
 ```
 
-La imagen no lleva los pesos de HOI-DETR ni el entorno `codetr`. Hay que montarlos.
+En el **primer arranque**, el entrypoint (con `--gpus all` y volumen `kanvis-harhoi-data`) clona HOI-DETR, descarga el checkpoint (~5,5 GiB) e instala Miniforge + `codetr` (PyTorch cu128, mmcv para GPU sm_120). No hace falta montar código ni conda del host.
 
-```bash
-docker run --gpus all --rm -p 50051:50051 \
-  -e MINIO_ENDPOINT=minio.interno:9000 \
-  -e MINIO_ACCESS_KEY=... \
-  -e MINIO_SECRET_KEY=... \
-  -e MINIO_SECURE=0 \
-  -e HOI_DETR_ROOT=/opt/HOI-DETR \
-  -e HOI_DETR_CHECKPOINT=/opt/HOI-DETR/checkpoints/epoch_5.pth \
-  -e HOI_DETR_PYTHON=/opt/hoi-python/bin/python \
-  -e HOI_DETR_DEVICE=cuda:0 \
-  -v /ruta/HOI-DETR:/opt/HOI-DETR:ro \
-  -v /ruta/miniforge3/envs/codetr:/opt/hoi-python:ro \
-  kanvis-harhoi:1.0.0
-```
-
-`MINIO_ENDPOINT` es `host:puerto`, sin `http://`. `MINIO_SECURE=1` si el endpoint es HTTPS.
-
-El intérprete montado tiene que ser el de `codetr` (mmdet), no el Python del contenedor. El servidor gRPC usa el Python de la imagen. HOI-DETR lo lanza como proceso hijo con `HOI_DETR_PYTHON`.
-
-Arranque rápido en el servidor GPU:
+Arranque en el servidor GPU:
 
 ```bash
 cd object_detection/service
-cp .env.example .env   # MinIO + rutas HOI-DETR
+cp .env.example .env   # solo MinIO + puerto
 ./deploy.sh up --build
+./deploy.sh logs       # 1ª vez: clone + wget + compilación mmcv (tarda)
 ./deploy.sh smoke <session_id> chunk_003
 ```
+
+`MINIO_ENDPOINT` es `host:puerto`, sin `http://`. El servicio gRPC lanza el worker HOI con el Python de `codetr` dentro del volumen persistente.
 
 `./deploy.sh smoke-local` corre los tests sin MinIO. `./deploy.sh down` para el contenedor.
 
