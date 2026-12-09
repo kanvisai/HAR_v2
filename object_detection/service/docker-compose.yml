@@ -1,0 +1,36 @@
+# GPU container for HAR v3 + the HOI theft filter.
+# From this directory:
+#   MINIO_ENDPOINT=host:9000 MINIO_ACCESS_KEY=... MINIO_SECRET_KEY=... \
+#   HOI_DETR_HOST_ROOT=/ruta/HOI-DETR \
+#   HOI_DETR_HOST_PYTHON_PREFIX=/ruta/miniforge3/envs/codetr \
+#   docker compose up --build
+
+services:
+  kanvis-harhoi:
+    build:
+      context: ../..
+      dockerfile: object_detection/service/Dockerfile
+    image: kanvis-harhoi:1.0.0
+    container_name: kanvis-harhoi
+    ports:
+      - "50051:50051"
+    environment:
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      MINIO_SECURE: ${MINIO_SECURE:-0}
+      HOI_DETR_ROOT: /opt/HOI-DETR
+      HOI_DETR_CHECKPOINT: /opt/HOI-DETR/checkpoints/epoch_5.pth
+      HOI_DETR_PYTHON: /opt/hoi-python/bin/python
+      HOI_DETR_DEVICE: cuda:0
+      NVIDIA_VISIBLE_DEVICES: all
+    volumes:
+      - ${HOI_DETR_HOST_ROOT}:/opt/HOI-DETR:ro
+      - ${HOI_DETR_HOST_PYTHON_PREFIX}:/opt/hoi-python:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

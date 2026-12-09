@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package kanvis.hand.v1;
+
+// Host service for Kanvis C3. One RPC returns one JSON document.
+// Business failures stay inside json + exit_code. The RPC itself fails
+// only when the request is malformed or MinIO cannot be reached.
+
+service HandInference {
+  rpc RunHarV3(ChunkRequest) returns (JsonReply);
+  rpc RunTheftFilter(TheftFilterRequest) returns (JsonReply);
+}
+
+message ChunkRequest {
+  string bucket = 1;
+  // Prefix of the session inside the bucket, without leading slash.
+  // Example: "sessions/6f0c2a".
+  string session_prefix = 2;
+  // Folder name of the alarm chunk. Example: "chunk_003".
+  string chunk_id = 3;
+}
+
+message TheftFilterRequest {
+  string bucket = 1;
+  string session_prefix = 2;
+  string chunk_id = 3;
+  // Empty: the service looks up chunk_{N+1} itself when status is auto.
+  string next_chunk_id = 4;
+  // auto | ready | not_ready | session_ended | missing_on_disk | invalid
+  string next_chunk_status = 5;
+  // Optional HAR v3 JSON already computed for this chunk.
+  // Empty: the filter runs HAR v3 itself.
+  string har_json = 6;
+  // Do not use in production. Ignores HOI scores.
+  bool label_only = 7;
+}
+
+message JsonReply {
+  // 0 verdict, 10 unreadable chunk, 20 HOI or HAR runtime failure (retryable).
+  int32 exit_code = 1;
+  // UTF-8 JSON. Same documents as the CLIs. exit_code is not repeated inside.
+  string json = 2;
+}

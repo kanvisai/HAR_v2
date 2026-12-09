@@ -1,0 +1,9 @@
+# Context is the HAR_v2 repo root.
+.git
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/*.pyc
+**/.mypy_cache
+**/node_modules
+object_detection/third_party/**
