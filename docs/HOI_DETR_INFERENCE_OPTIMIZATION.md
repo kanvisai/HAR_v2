@@ -54,9 +54,13 @@ flowchart LR
 
 Mientras la GPU procesa el batch *k*, el CPU prepara el *k+1*. Ahorro estimado: **0,5–1,5 s** (todo el decode que hoy se solapa mal con infer).
 
-### 3. Batch tensor en GPU (alto impacto, más trabajo)
+### 3. Batch tensor en GPU (**implementado**)
 
-Implementar en el entorno HOI-DETR un `run_inference_batch(images[])` que:
+`object_detection/tools/hoi_detr_inference_batch.py` + `HOI_DETR_GPU_BATCH=1` (defecto) en el worker.
+
+Un `infer_batch` IPC hace **un** `extract_feat` + `query_head` para N crops del mismo tamaño (768×768). Si falla (OOM/shape), vuelve a forwards secuenciales.
+
+Implementación original en HOI-DETR (`run_inference_batch(images[])`):
 
 1. Ejecute el **preprocess pipeline** por imagen (mmcv `Compose` suele ser por-item).
 2. **Apile** tensores y haga **un** `model.forward` (o API batch de mmdet si el config lo permite).

@@ -18,6 +18,9 @@ from pathlib import Path
 
 _JSON_OUT = sys.stdout
 sys.stdout = sys.stderr
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
 
 
 def _emit(payload: dict) -> None:
@@ -74,24 +77,18 @@ def _use_fp16(device: str) -> bool:
     return os.environ.get("HOI_DETR_FP16", "0").strip().lower() in {"1", "true", "yes"}
 
 
-def infer_image(model, pipeline, branch, image_path: str, device: str, score_thr: float, nms_iou: float):
-    import time
+def _gpu_batch_enabled() -> bool:
+    return os.environ.get("HOI_DETR_GPU_BATCH", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
 
-    import torch
-    from helpers import call_interaction, run_inference
-    from configs import CLASS_NAMES
 
-    t0 = time.perf_counter()
-    with torch.cuda.amp.autocast(enabled=_use_fp16(device)):
-        dets, embeds = run_inference(
-            model,
-            pipeline,
-            image_path,
-            device=device,
-            class_names=CLASS_NAMES,
-            score_thr=score_thr,
-            nms_iou=nms_iou,
-        )
+def _package_detection_payload(branch, dets, embeds) -> dict:
+    from helpers import call_interaction
+
     detections = []
     for i, d in enumerate(dets):
         detections.append(
@@ -136,8 +133,109 @@ def infer_image(model, pipeline, branch, image_path: str, device: str, score_thr
                         "prob": float(prob),
                     }
                 )
+    return {"detections": detections, "hf": hf, "fs": fs}
+
+
+def infer_image(model, pipeline, branch, image_path: str, device: str, score_thr: float, nms_iou: float):
+    import time
+
+    import torch
+    from configs import CLASS_NAMES
+    from helpers import run_inference
+
+    t0 = time.perf_counter()
+    with torch.cuda.amp.autocast(enabled=_use_fp16(device)):
+        dets, embeds = run_inference(
+            model,
+            pipeline,
+            image_path,
+            device=device,
+            class_names=CLASS_NAMES,
+            score_thr=score_thr,
+            nms_iou=nms_iou,
+        )
+    payload = _package_detection_payload(branch, dets, embeds)
     infer_ms = (time.perf_counter() - t0) * 1000.0
-    return {"detections": detections, "hf": hf, "fs": fs, "infer_ms": round(infer_ms, 2)}
+    return {**payload, "infer_ms": round(infer_ms, 2), "gpu_batch": False}
+
+
+def infer_images_batched(
+    model,
+    pipeline,
+    branch,
+    image_paths: list[str],
+    device: str,
+    score_thr: float,
+    nms_iou: float,
+) -> tuple[list[dict], float, bool]:
+    import time
+
+    import torch
+    from configs import CLASS_NAMES
+
+    existing: list[str] = []
+    missing_idx: dict[int, dict] = {}
+    for i, raw in enumerate(image_paths):
+        p = str(raw)
+        if Path(p).is_file():
+            existing.append(p)
+        else:
+            missing_idx[i] = {"ok": False, "error": f"missing_file: {p}"}
+
+    if not existing:
+        return (
+            [missing_idx[i] for i in sorted(missing_idx)],
+            0.0,
+            False,
+        )
+
+    t0 = time.perf_counter()
+    used_gpu_batch = False
+    pairs = None
+    if _gpu_batch_enabled() and len(existing) > 1:
+        try:
+            from hoi_detr_inference_batch import run_inference_batch
+
+            with torch.cuda.amp.autocast(enabled=_use_fp16(device)):
+                pairs = run_inference_batch(
+                    model,
+                    pipeline,
+                    existing,
+                    device,
+                    CLASS_NAMES,
+                    score_thr=score_thr,
+                    nms_iou=nms_iou,
+                )
+            used_gpu_batch = True
+        except Exception:
+            traceback.print_exc()
+            pairs = None
+
+    built: list[dict] = []
+    if pairs is not None:
+        for dets, embeds in pairs:
+            built.append(_package_detection_payload(branch, dets, embeds))
+    else:
+        for p in existing:
+            built.append(
+                infer_image(model, pipeline, branch, p, device, score_thr, nms_iou)
+            )
+            built[-1].pop("gpu_batch", None)
+
+    wall_ms = (time.perf_counter() - t0) * 1000.0
+    per = wall_ms / max(1, len(existing))
+    results: list[dict] = []
+    bi = 0
+    for i in range(len(image_paths)):
+        if i in missing_idx:
+            results.append(missing_idx[i])
+            continue
+        item = dict(built[bi])
+        item["infer_ms"] = round(per, 2)
+        item["gpu_batch"] = used_gpu_batch
+        results.append(item)
+        bi += 1
+    return results, wall_ms, used_gpu_batch
 
 
 def main() -> int:
@@ -194,28 +292,30 @@ def main() -> int:
             _emit({"ok": True, "pong": True})
             continue
         if cmd == "infer_batch":
-            # IPC batch: one round-trip for N crops; GPU forward is still per-image until
-            # mmdet pipeline supports true tensor batching (target: 24 crops ~1s on RTX 5090).
             paths = msg.get("image_paths") or []
             if not paths:
-                _emit({"ok": True, "results": [], "infer_ms": 0.0})
+                _emit({"ok": True, "results": [], "infer_ms": 0.0, "gpu_batch": False})
                 continue
             score_thr = float(msg.get("score_thr", 0.3))
             nms_iou = float(msg.get("nms_iou", 0.5))
-            batch_out = []
-            total_ms = 0.0
             try:
-                for image_path in paths:
-                    image_path = str(image_path)
-                    if not Path(image_path).is_file():
-                        batch_out.append({"ok": False, "error": f"missing_file: {image_path}"})
-                        continue
-                    one = infer_image(
-                        model, pipeline, branch, image_path, device, score_thr, nms_iou
-                    )
-                    total_ms += float(one.get("infer_ms") or 0.0)
-                    batch_out.append(one)
-                _emit({"ok": True, "results": batch_out, "infer_ms": round(total_ms, 2)})
+                batch_out, total_ms, gpu_batch = infer_images_batched(
+                    model,
+                    pipeline,
+                    branch,
+                    [str(p) for p in paths],
+                    device,
+                    score_thr,
+                    nms_iou,
+                )
+                _emit(
+                    {
+                        "ok": True,
+                        "results": batch_out,
+                        "infer_ms": round(total_ms, 2),
+                        "gpu_batch": gpu_batch,
+                    }
+                )
             except Exception as exc:
                 traceback.print_exc()
                 _emit({"ok": False, "error": str(exc)})

@@ -39,6 +39,7 @@ class _InferStats:
     worker_ready_s_this_request: float = 0.0
     infer_calls: int = 0
     infer_ipc_batches: int = 0
+    infer_gpu_tensor_batches: int = 0
     infer_wall_s: float = 0.0
     infer_gpu_ms: float = 0.0
     infer_max_wall_s: float = 0.0
@@ -64,6 +65,7 @@ def reset_infer_counters() -> None:
     with _infer_stats_lock:
         _infer_stats.infer_calls = 0
         _infer_stats.infer_ipc_batches = 0
+        _infer_stats.infer_gpu_tensor_batches = 0
         _infer_stats.infer_wall_s = 0.0
         _infer_stats.infer_gpu_ms = 0.0
         _infer_stats.infer_max_wall_s = 0.0
@@ -108,6 +110,7 @@ def infer_stats_snapshot() -> dict[str, Any]:
             "worker_start_error": _startup_error,
             "infer_calls": calls,
             "infer_ipc_batches": st.infer_ipc_batches,
+            "infer_gpu_tensor_batches": st.infer_gpu_tensor_batches,
             "batch_size": max(1, int((_last_hoi_cfg or {}).get("batch_size", 1))),
             "infer_wall_s": round(st.infer_wall_s, 3),
             "infer_gpu_ms_total": round(st.infer_gpu_ms, 1),
@@ -524,6 +527,8 @@ def _record_infer_timings(resp: dict[str, Any], *, n_calls: int, wall_s: float) 
     gpu_ms = float(resp.get("infer_ms") or 0.0) if isinstance(resp, dict) else 0.0
     with _infer_stats_lock:
         _infer_stats.infer_ipc_batches += 1
+        if resp.get("gpu_batch"):
+            _infer_stats.infer_gpu_tensor_batches += 1
         _infer_stats.infer_calls += n_calls
         _infer_stats.infer_wall_s += wall_s
         _infer_stats.infer_gpu_ms += gpu_ms
