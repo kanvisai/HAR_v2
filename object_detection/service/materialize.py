@@ -37,17 +37,9 @@ def validate_bucket(bucket: str) -> str:
     return bucket
 
 
-def build_session_prefix(session_id: str, template: str) -> str:
-    """Expand ``sessions/foo/{id}``; tolerate a stray ``}`` after ``{id}`` in .env."""
-    session_id = session_id.strip().strip("/")
-    if "/" in session_id:
-        return session_id
-    tpl = template.strip()
-    tpl = tpl.replace("{id}}", "{id}")
-    prefix = tpl.replace("{id}", session_id)
-    if prefix.endswith("}") and "{" not in prefix:
-        prefix = prefix[:-1]
-    return prefix
+def rpc_session_ref(session_id_or_prefix: str) -> str:
+    """Value sent as ``session_prefix`` in gRPC (bare id or full MinIO prefix)."""
+    return session_id_or_prefix.strip().strip("/")
 
 
 def validate_prefix(prefix: str) -> str:
@@ -57,7 +49,7 @@ def validate_prefix(prefix: str) -> str:
     if not _PREFIX_RE.match(prefix):
         raise RequestError(
             "session_prefix has invalid characters (only A-Za-z0-9_./-); "
-            "check KANVIS_SESSION_PREFIX_TEMPLATE in .env (use sessions/cliente-demo/{id})"
+            "check session_prefix after resolve (KANVIS_SESSION_SEARCH_ROOT)"
         )
     return prefix
 

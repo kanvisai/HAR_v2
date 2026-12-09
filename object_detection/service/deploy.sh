@@ -47,7 +47,7 @@ Comandos:
 
 Variables (en .env):
   MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_SECURE
-  KANVIS_MINIO_BUCKET, KANVIS_SESSION_PREFIX_TEMPLATE (default sessions/{id})
+  KANVIS_MINIO_BUCKET, KANVIS_SESSION_SEARCH_ROOT (default sessions/cliente-demo)
   KANVIS_HARHOI_DATA_VOLUME (volumen Docker para HOI-DETR + Miniforge + checkpoint)
 EOF
 }
@@ -186,6 +186,7 @@ cmd_up() {
     -e HOI_DETR_DEVICE=cuda:0
     -e KANVIS_HAND_PORT=50051
     -e TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-12.0}"
+    -e "KANVIS_SESSION_SEARCH_ROOT=${KANVIS_SESSION_SEARCH_ROOT:-sessions/cliente-demo}"
     -v "${DATA_VOL}:/opt/kanvis-harhoi-persist"
   )
   run_args+=("$IMAGE")
@@ -259,7 +260,7 @@ cmd_smoke() {
     exit 2
   fi
   export KANVIS_MINIO_BUCKET="${KANVIS_MINIO_BUCKET:-kanvis-chunks}"
-  export KANVIS_SESSION_PREFIX_TEMPLATE="${KANVIS_SESSION_PREFIX_TEMPLATE:-sessions/{id}}"
+  export KANVIS_SESSION_SEARCH_ROOT="${KANVIS_SESSION_SEARCH_ROOT:-sessions/cliente-demo}"
   local smoke_args=(--host 127.0.0.1 --port 50051 "$1" "$2" "${@:3}")
 
   if [[ "$on_host" -eq 1 ]]; then
@@ -280,7 +281,7 @@ cmd_smoke() {
   echo "==> smoke vía docker exec $CONTAINER (gRPC 127.0.0.1:50051)"
   docker exec \
     -e KANVIS_MINIO_BUCKET \
-    -e KANVIS_SESSION_PREFIX_TEMPLATE \
+    -e KANVIS_SESSION_SEARCH_ROOT \
     "$CONTAINER" \
     python3 /opt/har_v2/object_detection/service/smoke_minio.py \
     "${smoke_args[@]}"
@@ -292,7 +293,7 @@ cmd_minio_ls() {
     exit 2
   fi
   export KANVIS_MINIO_BUCKET="${KANVIS_MINIO_BUCKET:-kanvis-chunks}"
-  export KANVIS_SESSION_PREFIX_TEMPLATE="${KANVIS_SESSION_PREFIX_TEMPLATE:-sessions/{id}}"
+  export KANVIS_SESSION_SEARCH_ROOT="${KANVIS_SESSION_SEARCH_ROOT:-sessions/cliente-demo}"
   if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
     echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
     exit 1
@@ -304,7 +305,7 @@ cmd_minio_ls() {
     -e MINIO_SECRET_KEY \
     -e "MINIO_SECURE=${MINIO_SECURE:-0}" \
     -e KANVIS_MINIO_BUCKET \
-    -e KANVIS_SESSION_PREFIX_TEMPLATE \
+    -e KANVIS_SESSION_SEARCH_ROOT \
     "$CONTAINER" \
     python3 /opt/har_v2/object_detection/service/minio_list_session.py "$@"
 }

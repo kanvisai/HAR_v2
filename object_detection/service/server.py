@@ -32,6 +32,7 @@ from service.materialize import (
     validate_chunk_id,
     validate_prefix,
 )
+from service.session_resolve import resolve_session_prefix
 from service.store import ObjectStore
 
 _GPU_LOCK = threading.Lock()
@@ -108,7 +109,9 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
         started = time.perf_counter()
         try:
             bucket = validate_bucket(request.bucket)
-            prefix = validate_prefix(request.session_prefix)
+            prefix = validate_prefix(
+                resolve_session_prefix(self.store, bucket, request.session_prefix)
+            )
             chunk_id = validate_chunk_id(request.chunk_id)
         except RequestError as exc:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
@@ -123,7 +126,9 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
         started = time.perf_counter()
         try:
             bucket = validate_bucket(request.bucket)
-            prefix = validate_prefix(request.session_prefix)
+            prefix = validate_prefix(
+                resolve_session_prefix(self.store, bucket, request.session_prefix)
+            )
             chunk_id = validate_chunk_id(request.chunk_id)
             status = (request.next_chunk_status or "auto").strip()
             if status not in _VALID_NEXT:

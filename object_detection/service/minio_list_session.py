@@ -13,8 +13,9 @@ OD = Path(__file__).resolve().parents[1]
 if str(OD) not in sys.path:
     sys.path.insert(0, str(OD))
 
-from service.materialize import build_session_prefix  # noqa: E402
-from service.server import store_from_env  # noqa: E402
+from service.materialize import rpc_session_ref
+from service.server import store_from_env
+from service.session_resolve import resolve_session_prefix, search_root
 
 _CHUNK_DIR = re.compile(r"^chunk_\d+$")
 
@@ -38,20 +39,26 @@ def main(argv: list[str] | None = None) -> int:
         "--bucket",
         default=os.environ.get("KANVIS_MINIO_BUCKET", "kanvis-chunks"),
     )
-    parser.add_argument(
-        "--session-prefix-template",
-        default=os.environ.get("KANVIS_SESSION_PREFIX_TEMPLATE", "sessions/{id}"),
-    )
     parser.add_argument("--chunk", default="", help="comprobar una clave concreta chunk_NNN")
     parser.add_argument("--max-keys", type=int, default=40, help="máx. claves a mostrar")
     args = parser.parse_args(argv)
 
-    prefix = build_session_prefix(args.session, args.session_prefix_template)
     store = store_from_env()
     endpoint = os.environ.get("MINIO_ENDPOINT", "?")
+    ref = rpc_session_ref(args.session)
+    try:
+        prefix = resolve_session_prefix(store, args.bucket, ref)
+    except Exception as exc:
+        print(f"MINIO_ENDPOINT={endpoint}")
+        print(f"bucket={args.bucket}")
+        print(f"session_ref={ref}")
+        print(f"search_root={search_root()}")
+        print(f"resolve_error={exc}")
+        return 1
 
     print(f"MINIO_ENDPOINT={endpoint}")
     print(f"bucket={args.bucket}")
+    print(f"session_ref={ref}")
     print(f"session_prefix={prefix}")
 
     keys = store.list_prefix(args.bucket, prefix)

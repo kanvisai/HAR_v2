@@ -59,18 +59,17 @@ También existe `docker-compose.yml` con las mismas variables.
 
 ## 3. Claves en MinIO
 
-El prefijo es la sesión. El chunk es una carpeta debajo. El servicio reconstruye en disco el layout que ya usa el loader:
+El **prefijo de sesión** es la carpeta que contiene los chunks. En piloto suele ser:
 
 ```text
-{session_prefix}/chunk_003/frames/*.jpg
-{session_prefix}/chunk_003/poses_full.npy
-{session_prefix}/chunk_003/frames_meta.json
-{session_prefix}/chunk_003/meta.json
-{session_prefix}/playback_poses.json     # opcional
-{session_prefix}/merged.npy              # opcional
+sessions/<tenant>/<supermercado>/<cámara>/<session_id>/chunk_003/frames/*.jpg
+sessions/<tenant>/<supermercado>/<cámara>/<session_id>/chunk_003/poses_full.npy
+…
 ```
 
-Ejemplo de llamada: `bucket=pilot`, `session_prefix=sessions/6f0c2a`, `chunk_id=chunk_003`.
+C3 puede mandar en `session_prefix` **solo el id de sesión** (hex, con o sin guiones). El servicio lo busca bajo `KANVIS_SESSION_SEARCH_ROOT` (por defecto `sessions/cliente-demo`). También vale el prefijo completo si ya lo tenéis.
+
+Ejemplo: `bucket=kanvis-chunks`, `session_prefix=f816bee88ac84ca5ac44701a280c43a2`, `chunk_id=chunk_001`.
 
 `chunk_id` tiene que ser `chunk_` más dígitos (`chunk_003`). El prefijo no puede contener `..`.
 

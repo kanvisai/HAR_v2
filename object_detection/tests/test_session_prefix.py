@@ -1,13 +1,13 @@
-from service.materialize import build_session_prefix, validate_prefix
+from service.materialize import rpc_session_ref, validate_prefix
 
 
-def test_build_session_prefix_template_typo():
-    sid = "63da9060d3e248f9b06433a128fbf55f"
-    tpl = "sessions/cliente-demo/{id}}"
-    prefix = build_session_prefix(sid, tpl)
-    assert prefix == f"sessions/cliente-demo/{sid}"
-    validate_prefix(prefix)
+def test_rpc_session_ref_bare_id():
+    sid = "f816bee88ac84ca5ac44701a280c43a2"
+    assert rpc_session_ref(sid) == sid
+    validate_prefix(sid)
 
 
-def test_build_session_prefix_full_path():
-    assert build_session_prefix("sessions/foo/bar", "ignored") == "sessions/foo/bar"
+def test_rpc_session_ref_full_path():
+    p = "sessions/cliente-demo/sm/cam/sess"
+    assert rpc_session_ref(p) == p
+    validate_prefix(p)

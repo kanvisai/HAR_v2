@@ -16,7 +16,7 @@ if str(OD) not in sys.path:
 
 from service import kanvis_hand_pb2 as pb  # noqa: E402
 from service import kanvis_hand_pb2_grpc as pb_grpc  # noqa: E402
-from service.materialize import build_session_prefix  # noqa: E402
+from service.materialize import rpc_session_ref  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,10 +34,6 @@ def main(argv: list[str] | None = None) -> int:
         default=int(os.environ.get("KANVIS_HARHOI_PORT", os.environ.get("KANVIS_HAND_PORT", "55551"))),
     )
     parser.add_argument(
-        "--session-prefix-template",
-        default=os.environ.get("KANVIS_SESSION_PREFIX_TEMPLATE", "sessions/{id}"),
-    )
-    parser.add_argument(
         "--next-chunk-status",
         default="auto",
         choices=("auto", "ready", "not_ready", "session_ended", "missing_on_disk", "invalid"),
@@ -46,14 +42,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=None, help="Escribir JSONs a este fichero")
     args = parser.parse_args(argv)
 
-    prefix = build_session_prefix(args.session, args.session_prefix_template)
+    prefix = rpc_session_ref(args.session)
     chunk = args.chunk.strip()
     if not chunk.startswith("chunk_"):
         print("error: chunk debe ser chunk_NNN", file=sys.stderr)
         return 2
 
     target = f"{args.host}:{args.port}"
-    print(f"gRPC {target}  bucket={args.bucket}  prefix={prefix}  chunk={chunk}")
+    search_root = os.environ.get("KANVIS_SESSION_SEARCH_ROOT", "sessions/cliente-demo")
+    if "/" in prefix:
+        print(f"gRPC {target}  bucket={args.bucket}  session_prefix={prefix}  chunk={chunk}")
+    else:
+        print(
+            f"gRPC {target}  bucket={args.bucket}  session_id={prefix}  "
+            f"(resolve under {search_root})  chunk={chunk}"
+        )
 
     channel = grpc.insecure_channel(target)
     stub = pb_grpc.HandInferenceStub(channel)
