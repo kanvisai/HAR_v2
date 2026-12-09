@@ -47,6 +47,7 @@ class _InferStats:
 
 _infer_stats = _InferStats()
 _infer_stats_lock = threading.Lock()
+_last_gpu_batch_error: str | None = None
 _startup_error: str | None = None
 _startup_key: tuple | None = None
 _worker_start_attempts = 0
@@ -111,6 +112,7 @@ def infer_stats_snapshot() -> dict[str, Any]:
             "infer_calls": calls,
             "infer_ipc_batches": st.infer_ipc_batches,
             "infer_gpu_tensor_batches": st.infer_gpu_tensor_batches,
+            "last_gpu_batch_error": _last_gpu_batch_error,
             "batch_size": max(1, int((_last_hoi_cfg or {}).get("batch_size", 1))),
             "infer_wall_s": round(st.infer_wall_s, 3),
             "infer_gpu_ms_total": round(st.infer_gpu_ms, 1),
@@ -527,8 +529,12 @@ def _record_infer_timings(resp: dict[str, Any], *, n_calls: int, wall_s: float) 
     gpu_ms = float(resp.get("infer_ms") or 0.0) if isinstance(resp, dict) else 0.0
     with _infer_stats_lock:
         _infer_stats.infer_ipc_batches += 1
+        global _last_gpu_batch_error
         if resp.get("gpu_batch"):
             _infer_stats.infer_gpu_tensor_batches += 1
+            _last_gpu_batch_error = None
+        elif resp.get("gpu_batch_error"):
+            _last_gpu_batch_error = str(resp.get("gpu_batch_error"))[:300]
         _infer_stats.infer_calls += n_calls
         _infer_stats.infer_wall_s += wall_s
         _infer_stats.infer_gpu_ms += gpu_ms

@@ -1,8 +1,7 @@
 """
 True GPU-batched HOI-DETR forward (same logic as HOI-DETR demo/helpers.py run_inference).
 
-Loaded from hoi_detr_worker.py (sys.path includes this tools/ directory).
-Requires the HOI-DETR conda env (mmdet/mmcv).
+Collate/scatter follows mmdet.apis.inference_detector batch unwrap order.
 """
 from __future__ import annotations
 
@@ -67,6 +66,39 @@ def _decode_queries(
     return detections, embeddings
 
 
+def _collate_paths(test_pipeline, img_paths: list[str], device):
+    """MMDet-style batch collate → unwrap DataContainers → scatter."""
+    from mmcv.parallel import collate, scatter
+
+    datas = [
+        test_pipeline(dict(img_info=dict(filename=p), img_prefix=""))
+        for p in img_paths
+    ]
+    data = collate(datas, samples_per_gpu=len(datas))
+    # Same unwrap as mmdet/apis/inference.py (batch path)
+    data["img_metas"] = [m.data[0] for m in data["img_metas"]]
+    data["img"] = [im.data[0] for im in data["img"]]
+    data = scatter(data, [device])[0]
+    img_tensor = data["img"][0]
+    meta_list = data["img_metas"][0]
+    if not isinstance(meta_list, list):
+        meta_list = [meta_list]
+    if img_tensor.dim() == 3:
+        img_tensor = img_tensor.unsqueeze(0)
+    return img_tensor, meta_list
+
+
+def _forward_query_head(model, img_tensor, meta_list):
+    batch_input_shape = tuple(int(x) for x in img_tensor.shape[-2:])
+    for meta in meta_list:
+        meta["batch_input_shape"] = batch_input_shape
+    try:
+        feats = model.extract_feat(img_tensor, meta_list)
+    except TypeError:
+        feats = model.extract_feat(img_tensor)
+    return model.query_head(feats, meta_list, return_hs=True)
+
+
 def run_inference_batch(
     model,
     test_pipeline,
@@ -78,9 +110,6 @@ def run_inference_batch(
     nms_iou: float = 0.5,
 ):
     """Batched forward; returns list of (detections, embeddings) per image."""
-    import torch
-    from mmcv.parallel import collate, scatter
-
     paths = [str(p) for p in img_paths]
     if not paths:
         return []
@@ -88,46 +117,25 @@ def run_inference_batch(
     if len(paths) == 1:
         from helpers import run_inference
 
-        return [run_inference(
-            model,
-            test_pipeline,
-            paths[0],
-            device=device,
-            class_names=class_names,
-            score_thr=score_thr,
-            nms_iou=nms_iou,
-        )]
+        return [
+            run_inference(
+                model,
+                test_pipeline,
+                paths[0],
+                device=device,
+                class_names=class_names,
+                score_thr=score_thr,
+                nms_iou=nms_iou,
+            )
+        ]
 
-    datas = [
-        test_pipeline(dict(img_info=dict(filename=p), img_prefix=""))
-        for p in paths
-    ]
-    data = collate(datas, samples_per_gpu=len(datas))
-    data = scatter(data, [device])[0]
-
-    img_tensor = data["img"]
-    if isinstance(img_tensor, (list, tuple)):
-        img_tensor = torch.stack([t for t in img_tensor], dim=0)
-    elif img_tensor.dim() == 3:
-        img_tensor = img_tensor.unsqueeze(0)
-
-    img_metas = data["img_metas"]
-    if isinstance(img_metas, list) and img_metas and isinstance(img_metas[0], list):
-        meta_list = img_metas[0]
-    else:
-        meta_list = list(img_metas)
-
-    if len(meta_list) != img_tensor.shape[0]:
+    img_tensor, meta_list = _collate_paths(test_pipeline, paths, device)
+    if img_tensor.shape[0] != len(meta_list):
         raise RuntimeError(
             f"batch meta mismatch: {len(meta_list)} metas vs {img_tensor.shape[0]} images"
         )
 
-    batch_shape = tuple(int(x) for x in img_tensor.shape[-2:])
-    for meta in meta_list:
-        meta["batch_input_shape"] = batch_shape
-
-    feats = model.extract_feat(img_tensor)
-    outs, hs = model.query_head(feats, meta_list, return_hs=True)
+    outs, hs = _forward_query_head(model, img_tensor, meta_list)
     outputs_classes, outputs_coords = outs[0], outs[1]
 
     pairs = []
@@ -146,3 +154,65 @@ def run_inference_batch(
             )
         )
     return pairs
+
+
+def run_inference_batch_split(
+    model,
+    test_pipeline,
+    img_paths: list[str],
+    device,
+    class_names,
+    *,
+    score_thr: float = 0.3,
+    nms_iou: float = 0.5,
+):
+    """Run batch forward; on CUDA OOM split batch in half and retry."""
+    import torch
+
+    paths = [str(p) for p in img_paths]
+    if len(paths) <= 1:
+        return run_inference_batch(
+            model,
+            test_pipeline,
+            paths,
+            device,
+            class_names,
+            score_thr=score_thr,
+            nms_iou=nms_iou,
+        )
+    try:
+        return run_inference_batch(
+            model,
+            test_pipeline,
+            paths,
+            device,
+            class_names,
+            score_thr=score_thr,
+            nms_iou=nms_iou,
+        )
+    except RuntimeError as exc:
+        msg = str(exc).lower()
+        if "out of memory" not in msg or len(paths) < 2:
+            raise
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        mid = len(paths) // 2
+        left = run_inference_batch_split(
+            model,
+            test_pipeline,
+            paths[:mid],
+            device,
+            class_names,
+            score_thr=score_thr,
+            nms_iou=nms_iou,
+        )
+        right = run_inference_batch_split(
+            model,
+            test_pipeline,
+            paths[mid:],
+            device,
+            class_names,
+            score_thr=score_thr,
+            nms_iou=nms_iou,
+        )
+        return left + right

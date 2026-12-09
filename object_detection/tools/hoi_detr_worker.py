@@ -187,17 +187,19 @@ def infer_images_batched(
             [missing_idx[i] for i in sorted(missing_idx)],
             0.0,
             False,
+            None,
         )
 
     t0 = time.perf_counter()
     used_gpu_batch = False
     pairs = None
+    gpu_batch_error: str | None = None
     if _gpu_batch_enabled() and len(existing) > 1:
         try:
-            from hoi_detr_inference_batch import run_inference_batch
+            from hoi_detr_inference_batch import run_inference_batch_split
 
             with torch.cuda.amp.autocast(enabled=_use_fp16(device)):
-                pairs = run_inference_batch(
+                pairs = run_inference_batch_split(
                     model,
                     pipeline,
                     existing,
@@ -207,7 +209,8 @@ def infer_images_batched(
                     nms_iou=nms_iou,
                 )
             used_gpu_batch = True
-        except Exception:
+        except Exception as exc:
+            gpu_batch_error = f"{type(exc).__name__}: {exc}"[:500]
             traceback.print_exc()
             pairs = None
 
@@ -235,7 +238,7 @@ def infer_images_batched(
         item["gpu_batch"] = used_gpu_batch
         results.append(item)
         bi += 1
-    return results, wall_ms, used_gpu_batch
+    return results, wall_ms, used_gpu_batch, gpu_batch_error
 
 
 def main() -> int:
@@ -299,7 +302,7 @@ def main() -> int:
             score_thr = float(msg.get("score_thr", 0.3))
             nms_iou = float(msg.get("nms_iou", 0.5))
             try:
-                batch_out, total_ms, gpu_batch = infer_images_batched(
+                batch_out, total_ms, gpu_batch, gpu_batch_error = infer_images_batched(
                     model,
                     pipeline,
                     branch,
@@ -308,14 +311,15 @@ def main() -> int:
                     score_thr,
                     nms_iou,
                 )
-                _emit(
-                    {
-                        "ok": True,
-                        "results": batch_out,
-                        "infer_ms": round(total_ms, 2),
-                        "gpu_batch": gpu_batch,
-                    }
-                )
+                payload = {
+                    "ok": True,
+                    "results": batch_out,
+                    "infer_ms": round(total_ms, 2),
+                    "gpu_batch": gpu_batch,
+                }
+                if gpu_batch_error:
+                    payload["gpu_batch_error"] = gpu_batch_error
+                _emit(payload)
             except Exception as exc:
                 traceback.print_exc()
                 _emit({"ok": False, "error": str(exc)})
