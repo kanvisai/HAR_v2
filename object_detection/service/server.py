@@ -264,7 +264,9 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                 f"hoi_device={hoi.get('device')} "
                 f"hoi_calls={timing.get('hoi_infer_calls')} "
                 f"ms_per_frame_wall={timing.get('hoi_ms_per_frame_wall')} "
-                f"worker_ready_s={hoi.get('worker_ready_s')}\n"
+                f"worker_ready_s={hoi.get('worker_ready_s')} "
+                f"worker_start_attempts={hoi.get('worker_start_attempts')} "
+                f"worker_start_error={hoi.get('worker_start_error')}\n"
             )
             sys.stderr.flush()
         return _json_reply(code, result)

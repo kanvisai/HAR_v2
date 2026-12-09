@@ -42,6 +42,7 @@ Comandos:
   smoke <sesión> <chunk>   Prueba MinIO real (gRPC dentro del contenedor en marcha)
   smoke --on-host ...      Igual pero con python3 del host (requiere pip install grpcio)
   minio-ls <sesión> [--chunk chunk_NNN]  Lista claves/chunks (mismo MinIO que el contenedor)
+  hoi-ping                  Prueba arranque del worker HOI-DETR (GPU, una vez)
   smoke-local           pytest sin MinIO (4 tests en memoria)
   smoke-docker          smoke-local dentro de la imagen (sin MinIO)
 
@@ -287,6 +288,21 @@ cmd_smoke() {
     "${smoke_args[@]}"
 }
 
+cmd_hoi_ping() {
+  if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
+    exit 1
+  fi
+  echo "==> hoi-ping en $CONTAINER"
+  docker exec \
+    -e HOI_DETR_ROOT \
+    -e HOI_DETR_CHECKPOINT \
+    -e HOI_DETR_PYTHON \
+    -e HOI_DETR_DEVICE \
+    "$CONTAINER" \
+    python3 /opt/har_v2/object_detection/service/hoi_worker_ping.py
+}
+
 cmd_minio_ls() {
   if [[ $# -lt 1 ]]; then
     echo "Uso: $(basename "$0") minio-ls <session_id|prefijo> [--chunk chunk_001]" >&2
@@ -335,6 +351,7 @@ case "${1:-}" in
   recover-mmcv) shift; cmd_recover_mmcv "$@" ;;
   smoke) shift; cmd_smoke "$@" ;;
   minio-ls) shift; cmd_minio_ls "$@" ;;
+  hoi-ping) cmd_hoi_ping ;;
   smoke-local) cmd_smoke_local ;;
   smoke-docker) cmd_smoke_docker ;;
   -h|--help|help|"") usage ;;

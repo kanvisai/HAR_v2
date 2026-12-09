@@ -43,9 +43,13 @@ class _InferStats:
 
 _infer_stats = _InferStats()
 _infer_stats_lock = threading.Lock()
+_startup_error: str | None = None
+_startup_key: tuple | None = None
+_worker_start_attempts = 0
 
 
 def reset_infer_stats() -> None:
+    global _startup_error, _startup_key, _worker_start_attempts
     with _infer_stats_lock:
         _infer_stats.device = ""
         _infer_stats.worker_ready_s = 0.0
@@ -53,6 +57,10 @@ def reset_infer_stats() -> None:
         _infer_stats.infer_wall_s = 0.0
         _infer_stats.infer_gpu_ms = 0.0
         _infer_stats.infer_max_wall_s = 0.0
+    with _lock:
+        _startup_error = None
+        _startup_key = None
+        _worker_start_attempts = 0
 
 
 def infer_stats_snapshot() -> dict[str, Any]:
@@ -63,10 +71,12 @@ def infer_stats_snapshot() -> dict[str, Any]:
         return {
             "device": st.device or None,
             "worker_ready_s": round(st.worker_ready_s, 3),
+            "worker_start_attempts": _worker_start_attempts,
+            "worker_start_error": _startup_error,
             "infer_calls": calls,
             "infer_wall_s": round(st.infer_wall_s, 3),
             "infer_gpu_ms_total": round(st.infer_gpu_ms, 1),
-            "ms_per_infer_wall": round(1000.0 * st.infer_wall_s / frames_denom, 1),
+            "ms_per_infer_wall": round(1000.0 * st.infer_wall_s / frames_denom, 1) if calls else 0.0,
             "ms_per_infer_gpu": round(st.infer_gpu_ms / frames_denom, 1) if st.infer_gpu_ms else None,
             "infer_max_wall_s": round(st.infer_max_wall_s, 3),
         }
@@ -276,7 +286,7 @@ class _WorkerClient:
 
 
 def _get_client(cfg: dict) -> _WorkerClient:
-    global _client, _client_key
+    global _client, _client_key, _startup_error, _startup_key, _worker_start_attempts
     paths = resolve_paths(cfg)
     key = (
         str(paths["python_bin"]),
@@ -288,13 +298,23 @@ def _get_client(cfg: dict) -> _WorkerClient:
     with _lock:
         if _client is not None and _client_key == key:
             return _client
+        if _startup_error is not None and _startup_key == key:
+            raise RuntimeError(_startup_error)
         if _client is not None:
             _client.close()
             _client = None
-        client = _WorkerClient(paths, load_timeout)
+        _worker_start_attempts += 1
+        try:
+            client = _WorkerClient(paths, load_timeout)
+        except Exception as exc:
+            _startup_error = str(exc)
+            _startup_key = key
+            raise
         with _infer_stats_lock:
             _infer_stats.device = client.device
             _infer_stats.worker_ready_s = client.ready_elapsed_s
+        _startup_error = None
+        _startup_key = None
         _client = client
         _client_key = key
         return _client
