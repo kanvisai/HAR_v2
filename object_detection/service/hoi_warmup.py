@@ -28,7 +28,9 @@ def main() -> int:
     out = warmup_hoi_worker()
     if out.get("warmed"):
         print(
-            f"hoi warmup ok device={out.get('device')} ready_s={out.get('worker_ready_s')}",
+            f"hoi warmup ok device={out.get('device')} "
+            f"ready_s={out.get('worker_ready_s_at_process_start')} "
+            f"infer_warmup_n={out.get('infer_warmup_n')} infer_warmup_s={out.get('infer_warmup_s')}",
             file=sys.stderr,
         )
         return 0

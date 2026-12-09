@@ -128,7 +128,7 @@ La forma completa está en `docs/THEFT_CANDIDATE_FILTER_C3.md` §5. El `json` de
 
 ## 7. Tiempos (timing) y despliegue
 
-Al arrancar el contenedor, el servicio **precarga HOI-DETR en GPU** (`kanvis-harhoi hoi warmup` en logs; ~15 s una vez). Ese coste **no** debe contarse en cada alarma.
+Al arrancar el contenedor, el servicio **precarga HOI-DETR en GPU** y lanza **inferencias dummy** (`kanvis-harhoi hoi warmup` con `infer_warmup_n` / `infer_warmup_s` en logs; ~15–18 s una vez). Sin eso, la **primera** alarma tras el deploy suele tardar ~2 s más que las siguientes (calentamiento cuDNN/CUDA en el primer forward real). Ese coste **no** debe contarse en cada alarma.
 
 En `RunTheftFilter`, el bloque `timing` incluye:
 

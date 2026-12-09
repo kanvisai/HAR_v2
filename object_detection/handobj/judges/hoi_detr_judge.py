@@ -427,6 +427,69 @@ def shutdown() -> None:
             _client_key = None
 
 
+def _warmup_infer_dummy_bgr(cfg: dict) -> np.ndarray:
+    px = int(cfg.get("crop_px", 768) or 768)
+    px = max(256, min(px, 1024))
+    img = np.zeros((px, px, 3), dtype=np.uint8)
+    img[:, :] = (32, 32, 32)
+    cv2.rectangle(img, (px // 4, px // 4), (3 * px // 4, 3 * px // 4), (200, 200, 200), 2)
+    return img
+
+
+def _warmup_gpu_inferences(cfg: dict) -> dict[str, Any]:
+    """Run a few real forwards so cuDNN/CUDA are hot before the first alarm."""
+    raw = os.environ.get("KANVIS_HOI_WARMUP_INFER", "2").strip().lower()
+    if raw in {"", "0", "false", "no", "off"}:
+        return {"infer_warmup_n": 0, "infer_warmup_s": 0.0, "infer_warmup_ok": True}
+    try:
+        n = max(0, int(raw))
+    except ValueError:
+        n = 2
+    if n <= 0:
+        return {"infer_warmup_n": 0, "infer_warmup_s": 0.0, "infer_warmup_ok": True}
+    client = _get_client(cfg)
+    dummy = _warmup_infer_dummy_bgr(cfg)
+    score_thr = float(cfg.get("score_thr", 0.3))
+    nms_iou = float(cfg.get("nms_iou", 0.5))
+    timeout = float(cfg.get("infer_timeout_s", 120))
+    batch_size = max(1, int(cfg.get("batch_size", 12)))
+    t0 = time.perf_counter()
+    ok = True
+    err: str | None = None
+    try:
+        if n == 1:
+            resp = client.infer(dummy, score_thr=score_thr, nms_iou=nms_iou, timeout=timeout)
+            ok = bool(resp.get("ok"))
+            err = str(resp.get("error") or "")[:200] or None
+        else:
+            take = min(n, batch_size)
+            imgs = [dummy] * take
+            resp = client.infer_batch(
+                imgs, score_thr=score_thr, nms_iou=nms_iou, timeout=timeout
+            )
+            ok = bool(resp.get("ok"))
+            err = str(resp.get("error") or "")[:200] or None
+            remaining = n - take
+            for _ in range(remaining):
+                one = client.infer(
+                    dummy, score_thr=score_thr, nms_iou=nms_iou, timeout=timeout
+                )
+                if not one.get("ok"):
+                    ok = False
+                    err = str(one.get("error") or "")[:200] or None
+                    break
+    except Exception as exc:
+        ok = False
+        err = str(exc)[:200]
+    elapsed = time.perf_counter() - t0
+    return {
+        "infer_warmup_n": n,
+        "infer_warmup_s": round(elapsed, 3),
+        "infer_warmup_ok": ok,
+        "infer_warmup_error": err,
+    }
+
+
 def warmup_worker(cfg: dict | None = None) -> dict[str, Any]:
     """Load the persistent HOI worker once (CUDA). Safe to call at process startup."""
     hoi_cfg = dict(cfg or {})
@@ -435,8 +498,10 @@ def warmup_worker(cfg: dict | None = None) -> dict[str, Any]:
     if not available(hoi_cfg):
         return {"warmed": False, "reason": "not_installed", "paths": _path_status(hoi_cfg)}
     _get_client(hoi_cfg)
+    infer_meta = _warmup_gpu_inferences(hoi_cfg)
+    reset_infer_counters()
     snap = infer_stats_snapshot()
-    return {"warmed": True, **snap}
+    return {"warmed": True, **infer_meta, **snap}
 
 
 def _record_infer_timings(resp: dict[str, Any], *, n_calls: int, wall_s: float) -> None:
