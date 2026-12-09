@@ -68,22 +68,30 @@ def build_model(repo: Path, config: str, checkpoint: str, device: str):
     return model, pipeline, branch
 
 
+def _use_fp16(device: str) -> bool:
+    if not str(device).startswith("cuda"):
+        return False
+    return os.environ.get("HOI_DETR_FP16", "0").strip().lower() in {"1", "true", "yes"}
+
+
 def infer_image(model, pipeline, branch, image_path: str, device: str, score_thr: float, nms_iou: float):
     import time
 
+    import torch
     from helpers import call_interaction, run_inference
     from configs import CLASS_NAMES
 
     t0 = time.perf_counter()
-    dets, embeds = run_inference(
-        model,
-        pipeline,
-        image_path,
-        device=device,
-        class_names=CLASS_NAMES,
-        score_thr=score_thr,
-        nms_iou=nms_iou,
-    )
+    with torch.cuda.amp.autocast(enabled=_use_fp16(device)):
+        dets, embeds = run_inference(
+            model,
+            pipeline,
+            image_path,
+            device=device,
+            class_names=CLASS_NAMES,
+            score_thr=score_thr,
+            nms_iou=nms_iou,
+        )
     detections = []
     for i, d in enumerate(dets):
         detections.append(

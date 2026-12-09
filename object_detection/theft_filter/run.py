@@ -159,6 +159,11 @@ def _hoi_config() -> dict:
     if batch.isdigit():
         hoi["batch_size"] = max(1, int(batch))
     hoi.setdefault("batch_size", 12)
+    crop_px = os.environ.get("HOI_DETR_CROP_PX", "").strip()
+    if crop_px.isdigit():
+        px = max(384, min(768, int(crop_px)))
+        hoi["crop_px"] = px
+        cfg.setdefault("hand_roi", {})["crop_px"] = px
     cfg.setdefault("judges", {}).setdefault("vlm", {})["enabled"] = False
     cfg.setdefault("judges", {}).setdefault("owlvit", {})["enabled"] = False
     return cfg

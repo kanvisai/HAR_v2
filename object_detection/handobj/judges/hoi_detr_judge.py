@@ -281,10 +281,20 @@ class _WorkerClient:
         except json.JSONDecodeError as exc:
             return {"ok": False, "error": f"bad_worker_json: {exc}: {line[:200]}"}
 
-    def _write_crop_png(self, image_bgr: np.ndarray) -> str:
-        fd, path = tempfile.mkstemp(suffix=".png", dir=_TMP_CROP_DIR)
+    def _write_crop_image(self, image_bgr: np.ndarray) -> str:
+        use_jpeg = os.environ.get("HOI_DETR_IPC_JPEG", "1").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        suffix = ".jpg" if use_jpeg else ".png"
+        fd, path = tempfile.mkstemp(suffix=suffix, dir=_TMP_CROP_DIR)
         os.close(fd)
-        if not cv2.imwrite(path, image_bgr):
+        if use_jpeg:
+            ok = cv2.imwrite(path, image_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        else:
+            ok = cv2.imwrite(path, image_bgr)
+        if not ok:
             try:
                 os.unlink(path)
             except OSError:
@@ -302,7 +312,7 @@ class _WorkerClient:
     ) -> dict[str, Any]:
         if self.proc.poll() is not None:
             return {"ok": False, "error": f"worker_exited_{self.proc.returncode}"}
-        path = self._write_crop_png(image_bgr)
+        path = self._write_crop_image(image_bgr)
         try:
             assert self.proc.stdin is not None
             self.proc.stdin.write(
@@ -339,7 +349,7 @@ class _WorkerClient:
         paths: list[str] = []
         try:
             for img in images_bgr:
-                paths.append(self._write_crop_png(img))
+                paths.append(self._write_crop_image(img))
             assert self.proc.stdin is not None
             per = max(60.0, timeout * len(paths))
             self.proc.stdin.write(
