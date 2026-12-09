@@ -50,7 +50,18 @@ def build_model(repo: Path, config: str, checkpoint: str, device: str):
     importlib.import_module("projects")
     from helpers import find_interaction_branch
 
-    model = init_detector(config, checkpoint, device=device)
+    cfg_path = Path(config)
+    if not cfg_path.is_file():
+        cfg_path = repo / config
+    ckpt_path = Path(checkpoint)
+    if not ckpt_path.is_file():
+        ckpt_path = repo / checkpoint
+    if not cfg_path.is_file():
+        raise FileNotFoundError(f"config not found: {config} (repo={repo})")
+    if not ckpt_path.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {checkpoint}")
+
+    model = init_detector(str(cfg_path), str(ckpt_path), device=device)
     model.eval()
     pipeline = Compose(model.cfg.data.test.pipeline)
     branch = find_interaction_branch(model.query_head, verbose=True)
@@ -146,7 +157,15 @@ def main() -> int:
     try:
         model, pipeline, branch = build_model(repo, args.config, str(ckpt), device)
     except Exception as exc:
-        _emit({"ok": False, "ready": False, "error": f"load_failed: {exc}"})
+        tb = traceback.format_exc()
+        _emit(
+            {
+                "ok": False,
+                "ready": False,
+                "error": f"load_failed: {type(exc).__name__}: {exc!r}",
+                "traceback": tb[-6000:],
+            }
+        )
         traceback.print_exc()
         return 1
     _emit({"ok": True, "ready": True, "device": device})

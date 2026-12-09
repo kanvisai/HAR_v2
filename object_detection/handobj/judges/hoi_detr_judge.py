@@ -204,6 +204,11 @@ class _WorkerClient:
         device = str(paths.get("device") or "")
         if device:
             cmd.extend(["--device", device])
+        env = os.environ.copy()
+        repo_s = str(paths["repo"])
+        demo_s = f"{repo_s}/demo"
+        cur_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{repo_s}{os.pathsep}{demo_s}{(os.pathsep + cur_pp) if cur_pp else ''}"
         t0 = time.perf_counter()
         self.proc = subprocess.Popen(
             cmd,
@@ -212,14 +217,19 @@ class _WorkerClient:
             stderr=None,
             text=True,
             bufsize=1,
+            env=env,
         )
         ready = self._readline(timeout=load_timeout)
         self.ready_elapsed_s = time.perf_counter() - t0
         self.device = str((ready or {}).get("device") or paths.get("device") or "")
         if not ready or not ready.get("ok") or not ready.get("ready"):
             err = ready.get("error") if isinstance(ready, dict) else "worker_not_ready"
+            tb = str((ready or {}).get("traceback") or "") if isinstance(ready, dict) else ""
             self.close()
-            raise RuntimeError(str(err))
+            detail = str(err)
+            if tb:
+                detail += f"\n--- traceback ---\n{tb}"
+            raise RuntimeError(detail)
 
     def _readline(self, timeout: float) -> dict:
         assert self.proc.stdout is not None

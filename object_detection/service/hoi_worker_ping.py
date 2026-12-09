@@ -30,7 +30,8 @@ def main() -> int:
         hoi_detr_judge.shutdown()
         return 0
     except Exception as exc:
-        print("worker_fail:", exc)
+        print("worker_fail:")
+        print(exc)
         hoi_detr_judge.shutdown()
         return 1
 
