@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -160,18 +161,25 @@ def run_chunk(
     cfg = cfg or FilterConfig()
     chunk_dir = resolve_chunk_dir(chunk_dir)
     from handobj.io.session_loader import load_session
+    from handobj.judges import hoi_detr_judge
 
+    wall_start = time.perf_counter()
     session_dir = chunk_dir.parent
     try:
+        t0 = time.perf_counter()
         alarm_clip = load_session(session_dir, only_chunk=chunk_dir.name, video_sample_fps=None)
+        load_session_s = time.perf_counter() - t0
     except Exception as exc:
         return _fail(chunk_dir.name, "input_invalid", str(exc), exit_code=10)
     if not alarm_clip.frames:
         return _fail(chunk_dir.name, "input_invalid", "no frames in chunk", exit_code=10)
 
     hoi_cfg = _hoi_config()
+    hoi_detr_judge.reset_infer_stats()
     try:
+        t0 = time.perf_counter()
         alarm_analysis = _analyze(alarm_clip, hoi_cfg)
+        hoi_analyze_s = time.perf_counter() - t0
     except Exception as exc:
         return _fail(chunk_dir.name, "hoi_failed", str(exc), exit_code=20)
 
@@ -198,11 +206,14 @@ def run_chunk(
 
     next_left: list[Obs] | None = None
     next_right: list[Obs] | None = None
+    next_hoi_analyze_s = 0.0
     if status == "ready" and next_dir is not None:
         try:
             nxt = resolve_chunk_dir(next_dir)
             next_clip = load_session(nxt.parent, only_chunk=nxt.name, video_sample_fps=None)
+            t0 = time.perf_counter()
             next_analysis = _analyze(next_clip, hoi_cfg)
+            next_hoi_analyze_s = time.perf_counter() - t0
             nl, nr = _obs_from_analysis(next_analysis, cfg, label_only=label_only)
             cap = t1 + cfg.unseen_resolve_window_s + cfg.empty_confirm_s
             margin = 0.5 / max(fps, 1e-6)
@@ -217,6 +228,7 @@ def run_chunk(
     if status == "not_ready" and next_dir is None and next_status is None:
         pass
 
+    t0_decide = time.perf_counter()
     result = decide(
         left=left,
         right=right,
@@ -231,10 +243,28 @@ def run_chunk(
         chunk_id=chunk_dir.name,
         label_only=label_only,
     )
+    decide_s = time.perf_counter() - t0_decide
+    n_frames = len(alarm_clip.frames)
+    hoi_timing = hoi_detr_judge.infer_stats_snapshot()
+    hoi_calls = int(hoi_timing.get("infer_calls") or 0)
     result["alarm_window"] = {
         "start_s": round(t0, 3),
         "end_s": round(t1, 3),
         "frames": len(left),
+    }
+    result["timing"] = {
+        "wall_s": round(time.perf_counter() - wall_start, 3),
+        "load_session_s": round(load_session_s, 3),
+        "hoi_analyze_alarm_s": round(hoi_analyze_s, 3),
+        "hoi_analyze_next_s": round(next_hoi_analyze_s, 3),
+        "decide_s": round(decide_s, 3),
+        "frames_alarm": n_frames,
+        "hoi_infer_calls": hoi_calls,
+        "hoi_ms_per_frame_wall": round(
+            1000.0 * float(hoi_timing.get("infer_wall_s") or 0.0) / max(1, n_frames),
+            1,
+        ),
+        "hoi": hoi_timing,
     }
     result["exit_code"] = 0
     return result

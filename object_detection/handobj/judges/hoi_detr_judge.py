@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,47 @@ _DEFAULT_CONFIG = (
 _lock = threading.Lock()
 _client: "_WorkerClient | None" = None
 _client_key: tuple | None = None
+
+
+@dataclass
+class _InferStats:
+    device: str = ""
+    worker_ready_s: float = 0.0
+    infer_calls: int = 0
+    infer_wall_s: float = 0.0
+    infer_gpu_ms: float = 0.0
+    infer_max_wall_s: float = 0.0
+
+
+_infer_stats = _InferStats()
+_infer_stats_lock = threading.Lock()
+
+
+def reset_infer_stats() -> None:
+    with _infer_stats_lock:
+        _infer_stats.device = ""
+        _infer_stats.worker_ready_s = 0.0
+        _infer_stats.infer_calls = 0
+        _infer_stats.infer_wall_s = 0.0
+        _infer_stats.infer_gpu_ms = 0.0
+        _infer_stats.infer_max_wall_s = 0.0
+
+
+def infer_stats_snapshot() -> dict[str, Any]:
+    with _infer_stats_lock:
+        st = _infer_stats
+        calls = st.infer_calls
+        frames_denom = max(1, calls)
+        return {
+            "device": st.device or None,
+            "worker_ready_s": round(st.worker_ready_s, 3),
+            "infer_calls": calls,
+            "infer_wall_s": round(st.infer_wall_s, 3),
+            "infer_gpu_ms_total": round(st.infer_gpu_ms, 1),
+            "ms_per_infer_wall": round(1000.0 * st.infer_wall_s / frames_denom, 1),
+            "ms_per_infer_gpu": round(st.infer_gpu_ms / frames_denom, 1) if st.infer_gpu_ms else None,
+            "infer_max_wall_s": round(st.infer_max_wall_s, 3),
+        }
 
 
 def resolve_paths(cfg: dict | None = None) -> dict[str, Path | str]:
@@ -151,6 +194,7 @@ class _WorkerClient:
         device = str(paths.get("device") or "")
         if device:
             cmd.extend(["--device", device])
+        t0 = time.perf_counter()
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -160,6 +204,8 @@ class _WorkerClient:
             bufsize=1,
         )
         ready = self._readline(timeout=load_timeout)
+        self.ready_elapsed_s = time.perf_counter() - t0
+        self.device = str((ready or {}).get("device") or paths.get("device") or "")
         if not ready or not ready.get("ok") or not ready.get("ready"):
             err = ready.get("error") if isinstance(ready, dict) else "worker_not_ready"
             self.close()
@@ -245,7 +291,11 @@ def _get_client(cfg: dict) -> _WorkerClient:
         if _client is not None:
             _client.close()
             _client = None
-        _client = _WorkerClient(paths, load_timeout)
+        client = _WorkerClient(paths, load_timeout)
+        with _infer_stats_lock:
+            _infer_stats.device = client.device
+            _infer_stats.worker_ready_s = client.ready_elapsed_s
+        _client = client
         _client_key = key
         return _client
 
@@ -278,12 +328,21 @@ def run_hoi_detr(
         )
     try:
         client = _get_client(cfg)
+        t0 = time.perf_counter()
         resp = client.infer(
             crop.image,
             score_thr=float(cfg.get("score_thr", 0.3)),
             nms_iou=float(cfg.get("nms_iou", 0.5)),
             timeout=float(cfg.get("infer_timeout_s", 60)),
         )
+        wall = time.perf_counter() - t0
+        gpu_ms = float(resp.get("infer_ms") or 0.0) if isinstance(resp, dict) else 0.0
+        with _infer_stats_lock:
+            _infer_stats.infer_calls += 1
+            _infer_stats.infer_wall_s += wall
+            _infer_stats.infer_gpu_ms += gpu_ms
+            if wall > _infer_stats.infer_max_wall_s:
+                _infer_stats.infer_max_wall_s = wall
     except Exception as exc:
         return JudgeResult(
             "hoi_detr",

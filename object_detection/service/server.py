@@ -256,6 +256,17 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
         except json.JSONDecodeError as exc:
             return _input_invalid(chunk_id, f"har_json is not JSON: {exc}", kind="filter")
         code = int(result.pop("exit_code", 0))
+        timing = result.get("timing")
+        if isinstance(timing, dict):
+            hoi = timing.get("hoi") if isinstance(timing.get("hoi"), dict) else {}
+            sys.stderr.write(
+                f"RunTheftFilter timing wall={timing.get('wall_s')}s "
+                f"hoi_device={hoi.get('device')} "
+                f"hoi_calls={timing.get('hoi_infer_calls')} "
+                f"ms_per_frame_wall={timing.get('hoi_ms_per_frame_wall')} "
+                f"worker_ready_s={hoi.get('worker_ready_s')}\n"
+            )
+            sys.stderr.flush()
         return _json_reply(code, result)
 
     def _workspace(self):

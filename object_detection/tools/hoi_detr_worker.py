@@ -58,9 +58,12 @@ def build_model(repo: Path, config: str, checkpoint: str, device: str):
 
 
 def infer_image(model, pipeline, branch, image_path: str, device: str, score_thr: float, nms_iou: float):
+    import time
+
     from helpers import call_interaction, run_inference
     from configs import CLASS_NAMES
 
+    t0 = time.perf_counter()
     dets, embeds = run_inference(
         model,
         pipeline,
@@ -114,7 +117,8 @@ def infer_image(model, pipeline, branch, image_path: str, device: str, score_thr
                         "prob": float(prob),
                     }
                 )
-    return {"detections": detections, "hf": hf, "fs": fs}
+    infer_ms = (time.perf_counter() - t0) * 1000.0
+    return {"detections": detections, "hf": hf, "fs": fs, "infer_ms": round(infer_ms, 2)}
 
 
 def main() -> int:

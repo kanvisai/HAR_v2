@@ -115,11 +115,21 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if flt.exit_code == 0:
+        timing = flt_body.get("timing") or {}
+        hoi = timing.get("hoi") or {}
         print(
             f"\nOK  verdict={flt_body.get('verdict')}  "
             f"reason={flt_body.get('reason')}  "
             f"confidence={flt_body.get('confidence', '—')}"
         )
+        if timing:
+            print(
+                f"timing  wall={timing.get('wall_s')}s  "
+                f"hoi_device={hoi.get('device')}  "
+                f"hoi_calls={timing.get('hoi_infer_calls')}  "
+                f"ms_per_frame_wall={timing.get('hoi_ms_per_frame_wall')}  "
+                f"ms_per_infer_gpu={hoi.get('ms_per_infer_gpu')}"
+            )
         return 0
     print(f"\nFAIL  exit_code={flt.exit_code}  reason={flt_body.get('reason')}", file=sys.stderr)
     return 1
