@@ -47,7 +47,7 @@ def _decode_queries(
             continue
         cls_id = int(flat_labels[k].item())
         query_idx = int(flat_qidx[k].item())
-        box_px = topk_boxes[k].cpu().numpy()
+        box_px = topk_boxes[k].detach().cpu().numpy()
         box_orig = box_px / sf
         cx = int((box_orig[0] + box_orig[2]) / 2)
         cy = int((box_orig[1] + box_orig[3]) / 2)
@@ -198,14 +198,17 @@ def _collate_paths(test_pipeline, img_paths: list[str], device):
 
 
 def _forward_query_head(model, img_tensor, meta_list):
+    import torch
+
     batch_input_shape = tuple(int(x) for x in img_tensor.shape[-2:])
     for meta in meta_list:
         meta["batch_input_shape"] = batch_input_shape
-    try:
-        feats = model.extract_feat(img_tensor, meta_list)
-    except TypeError:
-        feats = model.extract_feat(img_tensor)
-    return model.query_head(feats, meta_list, return_hs=True)
+    with torch.no_grad():
+        try:
+            feats = model.extract_feat(img_tensor, meta_list)
+        except TypeError:
+            feats = model.extract_feat(img_tensor)
+        return model.query_head(feats, meta_list, return_hs=True)
 
 
 def run_inference_batch(
@@ -292,13 +295,13 @@ def run_inference_batch_split(
             score_thr=score_thr,
             nms_iou=nms_iou,
         )
-    except RuntimeError as exc:
+    except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
         msg = str(exc).lower()
         if "out of memory" not in msg or len(paths) < 2:
             raise
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        mid = len(paths) // 2
+        mid = max(1, len(paths) // 2)
         left = run_inference_batch_split(
             model,
             test_pipeline,

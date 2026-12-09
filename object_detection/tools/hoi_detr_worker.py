@@ -86,6 +86,15 @@ def _gpu_batch_enabled() -> bool:
     }
 
 
+def _gpu_forward_batch_max() -> int:
+    """Max images per CUDA forward (ViT-L 768² ~4 on 32GB; IPC batch can be larger)."""
+    raw = os.environ.get("HOI_DETR_GPU_BATCH_MAX", "4").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 4
+
+
 def _package_detection_payload(branch, dets, embeds) -> dict:
     from helpers import call_interaction
 
@@ -198,27 +207,45 @@ def infer_images_batched(
         try:
             from hoi_detr_inference_batch import run_inference_batch_split
 
+            max_gpu = _gpu_forward_batch_max()
+            pair_chunks: list = []
             with torch.cuda.amp.autocast(enabled=_use_fp16(device)):
-                pairs = run_inference_batch_split(
-                    model,
-                    pipeline,
-                    existing,
-                    device,
-                    CLASS_NAMES,
-                    score_thr=score_thr,
-                    nms_iou=nms_iou,
-                )
+                for start in range(0, len(existing), max_gpu):
+                    sub = existing[start : start + max_gpu]
+                    pair_chunks.extend(
+                        run_inference_batch_split(
+                            model,
+                            pipeline,
+                            sub,
+                            device,
+                            CLASS_NAMES,
+                            score_thr=score_thr,
+                            nms_iou=nms_iou,
+                        )
+                    )
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+            pairs = pair_chunks
             used_gpu_batch = True
         except Exception as exc:
             gpu_batch_error = f"{type(exc).__name__}: {exc}"[:500]
             traceback.print_exc()
             pairs = None
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
     built: list[dict] = []
     if pairs is not None:
-        for dets, embeds in pairs:
-            built.append(_package_detection_payload(branch, dets, embeds))
-    else:
+        if len(pairs) != len(existing):
+            gpu_batch_error = (
+                gpu_batch_error
+                or f"batch_count_mismatch got {len(pairs)} want {len(existing)}"
+            )
+            pairs = None
+        else:
+            for dets, embeds in pairs:
+                built.append(_package_detection_payload(branch, dets, embeds))
+    if pairs is None:
         for p in existing:
             built.append(
                 infer_image(model, pipeline, branch, p, device, score_thr, nms_iou)

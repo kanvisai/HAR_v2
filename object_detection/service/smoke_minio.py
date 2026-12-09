@@ -90,9 +90,10 @@ def main(argv: list[str] | None = None) -> int:
 
     print("\n=== RunTheftFilter ===", flush=True)
     print(
-        "En curso (MinIO + HOI-DETR en GPU; suele tardar varios minutos, no está colgado). "
-        f"next_chunk_status={args.next_chunk_status!r}. "
-        "Progreso: ./deploy.sh logs",
+        f"En curso: un solo chunk ({chunk}). "
+        f"next_chunk_status={args.next_chunk_status!r} "
+        "(session_ended = no baja chunk_N+1; solo mide este chunk). "
+        "HOI-DETR en GPU puede tardar ~10–30 s. Progreso: ./deploy.sh logs",
         flush=True,
     )
 

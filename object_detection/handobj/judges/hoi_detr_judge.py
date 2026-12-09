@@ -114,6 +114,10 @@ def infer_stats_snapshot() -> dict[str, Any]:
             "infer_gpu_tensor_batches": st.infer_gpu_tensor_batches,
             "last_gpu_batch_error": _last_gpu_batch_error,
             "batch_size": max(1, int((_last_hoi_cfg or {}).get("batch_size", 1))),
+            "gpu_forward_batch_max": max(
+                1,
+                int(os.environ.get("HOI_DETR_GPU_BATCH_MAX", "4") or "4"),
+            ),
             "infer_wall_s": round(st.infer_wall_s, 3),
             "infer_gpu_ms_total": round(st.infer_gpu_ms, 1),
             "ms_per_infer_wall": round(1000.0 * st.infer_wall_s / frames_denom, 1) if calls else 0.0,
