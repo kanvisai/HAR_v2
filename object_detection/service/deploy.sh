@@ -293,14 +293,8 @@ cmd_hoi_ping() {
     echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
     exit 1
   fi
-  echo "==> hoi-ping en $CONTAINER"
-  docker exec \
-    -e HOI_DETR_ROOT \
-    -e HOI_DETR_CHECKPOINT \
-    -e HOI_DETR_PYTHON \
-    -e HOI_DETR_DEVICE \
-    "$CONTAINER" \
-    python3 /opt/har_v2/object_detection/service/hoi_worker_ping.py
+  echo "==> hoi-ping en $CONTAINER (usa env del entrypoint; no pasar -e vacío desde el host)"
+  docker exec "$CONTAINER" python3 /opt/har_v2/object_detection/service/hoi_worker_ping.py
 }
 
 cmd_minio_ls() {

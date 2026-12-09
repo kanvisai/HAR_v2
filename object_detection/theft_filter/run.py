@@ -137,12 +137,24 @@ def _analyze(clip, cfg_yaml: dict):
 
 
 def _hoi_config() -> dict:
+    import os
+
     from handobj.config import load_config
 
     cfg = deepcopy(load_config())
     cfg.setdefault("temporal", {})["enabled"] = False
     cfg.setdefault("practical_trace", {})["enabled"] = False
-    cfg.setdefault("judges", {}).setdefault("hoi_detr", {})["enabled"] = True
+    hoi = cfg.setdefault("judges", {}).setdefault("hoi_detr", {})
+    hoi["enabled"] = True
+    for env_key, cfg_key in (
+        ("HOI_DETR_ROOT", "repo_root"),
+        ("HOI_DETR_PYTHON", "python_bin"),
+        ("HOI_DETR_CHECKPOINT", "checkpoint"),
+        ("HOI_DETR_DEVICE", "device"),
+    ):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            hoi[cfg_key] = val
     cfg.setdefault("judges", {}).setdefault("vlm", {})["enabled"] = False
     cfg.setdefault("judges", {}).setdefault("owlvit", {})["enabled"] = False
     return cfg
