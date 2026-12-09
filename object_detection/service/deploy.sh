@@ -36,6 +36,7 @@ Comandos:
   restart [--build]     down + up
   status                Estado del contenedor
   logs                  docker logs -f
+  verify                Comprueba contenedor + HOI + gRPC (sin llamar a MinIO)
   smoke <sesión> <chunk>   Prueba MinIO real (gRPC dentro del contenedor en marcha)
   smoke --on-host ...      Igual pero con python3 del host (requiere pip install grpcio)
   smoke-local           pytest sin MinIO (4 tests en memoria)
@@ -208,6 +209,15 @@ cmd_logs() {
   docker logs -f "$CONTAINER"
 }
 
+cmd_verify() {
+  if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
+    docker ps -a --filter "name=^${CONTAINER}$" --format '{{.Status}}' 2>/dev/null || true
+    exit 1
+  fi
+  print_verify_report
+}
+
 cmd_smoke() {
   local on_host=0
   if [[ "${1:-}" == "--on-host" ]]; then
@@ -266,6 +276,7 @@ case "${1:-}" in
   restart) shift; cmd_down; cmd_up "${1:-}" ;;
   status) cmd_status ;;
   logs) cmd_logs ;;
+  verify) cmd_verify ;;
   smoke) shift; cmd_smoke "$@" ;;
   smoke-local) cmd_smoke_local ;;
   smoke-docker) cmd_smoke_docker ;;

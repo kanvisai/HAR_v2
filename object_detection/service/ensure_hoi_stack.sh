@@ -62,10 +62,16 @@ else
 fi
 
 if [[ ! -x "$MINIFORGE/bin/conda" ]]; then
+  if [[ -d "$MINIFORGE" ]]; then
+    log "Miniforge incompleto en $MINIFORGE; se borra y se reinstala"
+    rm -rf "$MINIFORGE"
+  fi
   log "instalando Miniforge3 → $MINIFORGE"
-  tmp="$(mktemp)"
+  tmp="$(mktemp --suffix=.sh)"
   curl -fsSL "$MINIFORGE_INSTALLER" -o "$tmp"
-  bash "$tmp" -b -p "$MINIFORGE"
+  chmod +x "$tmp"
+  # El instalador exige ejecutarse con bash (no source / no sh).
+  /bin/bash -e "$tmp" -b -p "$MINIFORGE"
   rm -f "$tmp"
 fi
 
