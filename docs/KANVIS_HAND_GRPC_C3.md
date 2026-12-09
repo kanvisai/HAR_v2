@@ -2,6 +2,8 @@
 
 Documento para el orquestador **C3**. El contenedor sustituye las llamadas por proceso al CLI. El JSON de cada método es el mismo que ya devuelven `har_v3_report.py` y `theft_filter.cli`.
 
+**Guía operativa para C3 (flujo, smoke de paridad, ejemplo tienda/cámara/sesión):** [`docs/C3_ORQUESTADOR_GRPC_HOI.md`](C3_ORQUESTADOR_GRPC_HOI.md).
+
 **Imagen:** `kanvis-harhoi:1.0.0`  
 **Contenedor:** `kanvis-harhoi`  
 **Proto:** `object_detection/service/proto/kanvis_hand.proto`  
@@ -141,6 +143,8 @@ En `RunTheftFilter`, el bloque `timing` incluye:
 | `hoi.worker_reused` | `true` si el worker del deploy siguió vivo |
 | `hoi.worker_ready_s_at_process_start` | Carga del modelo al arrancar el proceso |
 | `hoi.worker_ready_s_this_request` | Carga HOI solo si hubo fallo/reinicio en esta llamada |
-| `hoi.infer_ipc_batches` / `hoi.batch_size` | Mensajes al worker vs crops por mensaje (`HOI_DETR_BATCH_SIZE`, probar 16–24 en RTX 5090) |
+| `hoi.infer_ipc_batches` / `hoi.batch_size` | Mensajes al worker vs crops por mensaje (`HOI_DETR_BATCH_SIZE`) |
+| `hoi.frame_stride` / `hoi.min_wrist_conf` | Menos inferencias en piloto (`HOI_DETR_FRAME_STRIDE`, `HOI_DETR_MIN_WRIST_CONF`) |
+| `hoi.gpu_forward_batch_max` | Forward CUDA apilado (`HOI_DETR_GPU_BATCH_MAX`) |
 
-Pasar el JSON de `RunHarV3` en `har_json` evita repetir HAR. El batch IPC reduce round-trips; el forward en GPU sigue siendo **una imagen por paso** hasta implementar batch tensor en el worker.
+Pasar el JSON de `RunHarV3` en `har_json` evita repetir HAR. Variables `HOI_DETR_*` del `.env` del servidor se inyectan al recrear el contenedor (`./deploy.sh restart --build`), no solo con `docker restart`.

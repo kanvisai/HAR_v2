@@ -4,7 +4,7 @@ Documento para el orquestador **C3**. Describe qué hace el filtro, cuándo llam
 
 **Código:** `object_detection/theft_filter/`  
 **CLI:** `python3 -m theft_filter.cli`  
-**Servicio que debe llamar C3:** contenedor gRPC, ver `docs/KANVIS_HAND_GRPC_C3.md` (`RunTheftFilter` y `RunHarV3`). El CLI de abajo sigue siendo el mismo contrato de JSON, para depurar en el host.  
+**Servicio que debe llamar C3:** contenedor gRPC — guía paso a paso y smoke: `docs/C3_ORQUESTADOR_GRPC_HOI.md`; referencia proto: `docs/KANVIS_HAND_GRPC_C3.md`. El CLI de abajo sigue siendo el mismo contrato de JSON, para depurar en el host.  
 **Diseño de referencia:** `object_detection/docs/THEFT_CANDIDATE_FILTER_DESIGN_CLAUDE_v2.md`  
 **Última alineación con código:** diciembre 2026 (`filter_version` `1.0.0`).
 
