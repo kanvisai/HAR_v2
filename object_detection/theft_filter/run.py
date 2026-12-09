@@ -155,10 +155,12 @@ def _hoi_config() -> dict:
         val = os.environ.get(env_key, "").strip()
         if val:
             hoi[cfg_key] = val
-    batch = os.environ.get("HOI_DETR_BATCH_SIZE", "12").strip()
+    batch = os.environ.get("HOI_DETR_BATCH_SIZE", "24").strip()
     if batch.isdigit():
         hoi["batch_size"] = max(1, int(batch))
-    hoi.setdefault("batch_size", 12)
+    hoi.setdefault("batch_size", 24)
+    hoi.setdefault("async_pipeline", True)
+    hoi.setdefault("in_flight_batches", 2)
     crop_px = os.environ.get("HOI_DETR_CROP_PX", "").strip()
     if crop_px.isdigit():
         px = max(384, min(768, int(crop_px)))

@@ -35,11 +35,14 @@ El techo lo marca **28 × tiempo_por_forward**. Bajar a ~3 s implica ~100 ms/inf
 
 Meta piloto con FP16 + 640: **~4,5–5 s** `hoi_infer_s` si no hay regresión de score.
 
-### 2. Overlap CPU ↔ GPU (código medio)
+### 2. Overlap CPU ↔ GPU (**implementado** en `handobj/pipeline.py`)
 
-Hoy el bucle es secuencial: leer frame → crop → (flush → **esperar GPU**).
+Con `HOI_DETR_ASYNC_PIPELINE=1` (defecto) y `HOI_DETR_IN_FLIGHT=2`:
 
-Diseño objetivo:
+- Prefetch del **siguiente frame** mientras se procesa el actual.
+- Hasta **2 batches** HOI en vuelo: mientras la GPU trabaja un batch, el CPU prepara crops del siguiente.
+
+Diseño:
 
 ```mermaid
 flowchart LR

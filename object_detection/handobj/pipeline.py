@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -97,19 +99,13 @@ class _HoiJob:
     in_pocket: bool
 
 
-def _flush_hoi_jobs(
+def _apply_hoi_results(
     jobs: list[_HoiJob],
+    results: list,
     *,
-    hoi_cfg: dict,
     h_cfg: dict,
     fuse_vlm: dict,
 ) -> None:
-    if not jobs:
-        return
-    results = hoi_detr_judge.run_hoi_detr_batch(
-        [(j.bgr, j.crop) for j in jobs],
-        cfg=hoi_cfg,
-    )
     for job, hoi_jr in zip(jobs, results):
         judges = []
         if h_cfg.get("enabled", False):
@@ -123,7 +119,93 @@ def _flush_hoi_jobs(
             sharpness=job.sharp,
         )
         setattr(job.af, job.side, fused)
+
+
+def _flush_hoi_jobs(
+    jobs: list[_HoiJob],
+    *,
+    hoi_cfg: dict,
+    h_cfg: dict,
+    fuse_vlm: dict,
+) -> None:
+    if not jobs:
+        return
+    results = hoi_detr_judge.run_hoi_detr_batch(
+        [(j.bgr, j.crop) for j in jobs],
+        cfg=hoi_cfg,
+    )
+    _apply_hoi_results(jobs, results, h_cfg=h_cfg, fuse_vlm=fuse_vlm)
     jobs.clear()
+
+
+def _hoi_pipeline_async_enabled(hoi_cfg: dict) -> bool:
+    raw = os.environ.get(
+        "HOI_DETR_ASYNC_PIPELINE",
+        str(hoi_cfg.get("async_pipeline", "1")),
+    ).strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _hoi_in_flight_limit(hoi_cfg: dict) -> int:
+    raw = os.environ.get("HOI_DETR_IN_FLIGHT", str(hoi_cfg.get("in_flight_batches", 2))).strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 2
+
+
+class _HoiAsyncBatcher:
+    """Overlap frame decode/crops with GPU IPC (one HOI worker, queued batches)."""
+
+    def __init__(
+        self,
+        *,
+        hoi_cfg: dict,
+        h_cfg: dict,
+        fuse_vlm: dict,
+        batch_cap: int,
+        max_in_flight: int,
+    ) -> None:
+        self.hoi_cfg = hoi_cfg
+        self.h_cfg = h_cfg
+        self.fuse_vlm = fuse_vlm
+        self.batch_cap = batch_cap
+        self.max_in_flight = max_in_flight
+        self._pending: list[_HoiJob] = []
+        self._in_flight: deque[tuple[list[_HoiJob], Future]] = deque()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hoi-infer")
+
+    def append(self, job: _HoiJob) -> None:
+        self._pending.append(job)
+        if len(self._pending) >= self.batch_cap:
+            self._submit_pending()
+
+    def _submit_pending(self) -> None:
+        if not self._pending:
+            return
+        batch = self._pending
+        self._pending = []
+        items = [(j.bgr, j.crop) for j in batch]
+        fut = self._executor.submit(
+            hoi_detr_judge.run_hoi_detr_batch,
+            items,
+            cfg=self.hoi_cfg,
+        )
+        self._in_flight.append((batch, fut))
+        while len(self._in_flight) > self.max_in_flight:
+            self._drain_one()
+
+    def _drain_one(self) -> None:
+        if not self._in_flight:
+            return
+        batch, fut = self._in_flight.popleft()
+        _apply_hoi_results(batch, fut.result(), h_cfg=self.h_cfg, fuse_vlm=self.fuse_vlm)
+
+    def finish(self) -> None:
+        self._submit_pending()
+        while self._in_flight:
+            self._drain_one()
+        self._executor.shutdown(wait=True)
 
 
 def analyze_session(
@@ -178,11 +260,40 @@ def analyze_session(
     )
 
     frame_reader = VideoFrameReader()
+    hoi_async = (
+        _HoiAsyncBatcher(
+            hoi_cfg=hoi_cfg,
+            h_cfg=h_cfg,
+            fuse_vlm=fuse_vlm,
+            batch_cap=hoi_batch_cap,
+            max_in_flight=_hoi_in_flight_limit(hoi_cfg),
+        )
+        if hoi_on and _hoi_pipeline_async_enabled(hoi_cfg)
+        else None
+    )
+    prefetch_exec: ThreadPoolExecutor | None = None
+    prefetch_fut: Future | None = None
+    if hoi_async is not None:
+        prefetch_exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="frame-prefetch")
+
+    def _read_frame(fr: FrameItem) -> np.ndarray | None:
+        return frame_reader.read(fr.image_path, fr.pose_index)
+
     try:
         for i, fr in enumerate(clip.frames):
             if progress and i % 2 == 0:
                 progress(i, n)
-            bgr = frame_reader.read(fr.image_path, fr.pose_index)
+            if prefetch_fut is not None:
+                bgr = prefetch_fut.result()
+            else:
+                bgr = _read_frame(fr)
+            if prefetch_exec is not None and i + 1 < n:
+                nxt = clip.frames[i + 1]
+                prefetch_fut = prefetch_exec.submit(
+                    _read_frame, nxt
+                )
+            else:
+                prefetch_fut = None
             if bgr is None:
                 analyzed.append(AnalyzedFrame(frame=fr))
                 continue
@@ -278,24 +389,26 @@ def analyze_session(
                 if hoi_on:
                     crop = crop_l if side == "left" else crop_r
                     if crop is not None:
-                        hoi_jobs.append(
-                            _HoiJob(
-                                af=af,
-                                side=side,
-                                bgr=bgr,
-                                crop=crop,
-                                roi=roi,
-                                sharp=sharp,
-                                in_pocket=in_pocket,
-                            )
+                        job = _HoiJob(
+                            af=af,
+                            side=side,
+                            bgr=bgr,
+                            crop=crop,
+                            roi=roi,
+                            sharp=sharp,
+                            in_pocket=in_pocket,
                         )
-                        if len(hoi_jobs) >= hoi_batch_cap:
-                            _flush_hoi_jobs(
-                                hoi_jobs,
-                                hoi_cfg=hoi_cfg,
-                                h_cfg=h_cfg,
-                                fuse_vlm=fuse_vlm,
-                            )
+                        if hoi_async is not None:
+                            hoi_async.append(job)
+                        else:
+                            hoi_jobs.append(job)
+                            if len(hoi_jobs) >= hoi_batch_cap:
+                                _flush_hoi_jobs(
+                                    hoi_jobs,
+                                    hoi_cfg=hoi_cfg,
+                                    h_cfg=h_cfg,
+                                    fuse_vlm=fuse_vlm,
+                                )
                         continue
                 fused = fuse_hand_frame(
                     judges,
@@ -306,8 +419,13 @@ def analyze_session(
                 )
                 setattr(af, side, fused)
             analyzed.append(af)
-        _flush_hoi_jobs(hoi_jobs, hoi_cfg=hoi_cfg, h_cfg=h_cfg, fuse_vlm=fuse_vlm)
+        if hoi_async is not None:
+            hoi_async.finish()
+        else:
+            _flush_hoi_jobs(hoi_jobs, hoi_cfg=hoi_cfg, h_cfg=h_cfg, fuse_vlm=fuse_vlm)
     finally:
+        if prefetch_exec is not None:
+            prefetch_exec.shutdown(wait=True)
         frame_reader.close()
     if progress:
         progress(n, n)

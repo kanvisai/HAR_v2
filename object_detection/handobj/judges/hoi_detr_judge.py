@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -348,8 +349,13 @@ class _WorkerClient:
             return {"ok": True, "results": [], "infer_ms": 0.0}
         paths: list[str] = []
         try:
-            for img in images_bgr:
-                paths.append(self._write_crop_image(img))
+            n_img = len(images_bgr)
+            if n_img <= 1:
+                paths = [self._write_crop_image(images_bgr[0])] if n_img == 1 else []
+            else:
+                workers = min(8, n_img)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    paths = list(pool.map(self._write_crop_image, images_bgr))
             assert self.proc.stdin is not None
             per = max(60.0, timeout * len(paths))
             self.proc.stdin.write(
