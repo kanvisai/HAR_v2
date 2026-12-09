@@ -37,6 +37,7 @@ Comandos:
   status                Estado del contenedor
   logs                  docker logs -f
   verify                Comprueba contenedor + HOI + gRPC (sin llamar a MinIO)
+  recover-miniforge     Borra Miniforge a medias en el volumen y relanza up
   smoke <sesión> <chunk>   Prueba MinIO real (gRPC dentro del contenedor en marcha)
   smoke --on-host ...      Igual pero con python3 del host (requiere pip install grpcio)
   smoke-local           pytest sin MinIO (4 tests en memoria)
@@ -209,13 +210,31 @@ cmd_logs() {
   docker logs -f "$CONTAINER"
 }
 
+show_last_logs() {
+  if docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "--- últimos logs de $CONTAINER ---"
+    docker logs --tail 40 "$CONTAINER" 2>&1 || true
+    echo "---"
+  fi
+}
+
 cmd_verify() {
   if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
-    echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
-    docker ps -a --filter "name=^${CONTAINER}$" --format '{{.Status}}' 2>/dev/null || true
+    echo "ERROR: $CONTAINER no está en marcha (bootstrap falló o se paró)." >&2
+    docker ps -a --filter "name=^${CONTAINER}$" --format '  estado: {{.Status}}' 2>/dev/null || true
+    show_last_logs
+    echo "  recuperar: git pull && ./deploy.sh recover-miniforge" >&2
     exit 1
   fi
   print_verify_report
+}
+
+cmd_recover_miniforge() {
+  DATA_VOL="${KANVIS_HARHOI_DATA_VOLUME:-kanvis-harhoi-data}"
+  echo "==> borrando Miniforge incompleto en volumen $DATA_VOL (se conserva HOI-DETR + checkpoint)"
+  docker rm -f "$CONTAINER" 2>/dev/null || true
+  docker run --rm -v "${DATA_VOL}:/p" alpine sh -c 'rm -rf /p/miniforge3 /p/build/Miniforge3-Linux-x86_64.sh'
+  cmd_up "$@"
 }
 
 cmd_smoke() {
@@ -277,6 +296,7 @@ case "${1:-}" in
   status) cmd_status ;;
   logs) cmd_logs ;;
   verify) cmd_verify ;;
+  recover-miniforge) shift; cmd_recover_miniforge "$@" ;;
   smoke) shift; cmd_smoke "$@" ;;
   smoke-local) cmd_smoke_local ;;
   smoke-docker) cmd_smoke_docker ;;

@@ -67,12 +67,19 @@ if [[ ! -x "$MINIFORGE/bin/conda" ]]; then
     rm -rf "$MINIFORGE"
   fi
   log "instalando Miniforge3 → $MINIFORGE"
-  tmp="$(mktemp --suffix=.sh)"
-  curl -fsSL "$MINIFORGE_INSTALLER" -o "$tmp"
-  chmod +x "$tmp"
-  # El instalador exige ejecutarse con bash (no source / no sh).
-  /bin/bash -e "$tmp" -b -p "$MINIFORGE"
-  rm -f "$tmp"
+  build_dir="$PERSIST/build"
+  mkdir -p "$build_dir"
+  installer="$build_dir/Miniforge3-Linux-x86_64.sh"
+  curl -fsSL "$MINIFORGE_INSTALLER" -o "$installer"
+  if ! head -1 "$installer" | grep -qE 'bash|sh'; then
+    log "ERROR: descarga Miniforge inválida (¿proxy/HTML?)"
+    rm -f "$installer"
+    exit 1
+  fi
+  chmod +x "$installer"
+  # Debe invocarse como proceso hijo de bash, nunca con source.
+  /bin/bash "$installer" -b -p "$MINIFORGE"
+  [[ -x "$MINIFORGE/bin/conda" ]] || { log "ERROR: conda no quedó instalado"; exit 1; }
 fi
 
 # shellcheck disable=SC1091
