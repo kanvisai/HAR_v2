@@ -19,9 +19,15 @@ class RequestError(ValueError):
 
 
 class ChunkNotFound(FileNotFoundError):
-    def __init__(self, chunk_id: str) -> None:
-        super().__init__(f"chunk {chunk_id} not found in the session prefix")
+    def __init__(self, chunk_id: str, *, bucket: str = "", session_prefix: str = "") -> None:
         self.chunk_id = chunk_id
+        self.bucket = bucket
+        self.session_prefix = session_prefix
+        where = f"s3://{bucket}/{session_prefix}/{chunk_id}/" if bucket and session_prefix else chunk_id
+        super().__init__(
+            f"chunk {chunk_id} not found in the session prefix "
+            f"(expected objects under {where} with poses_full.npy and frames/)"
+        )
 
 
 def validate_bucket(bucket: str) -> str:
@@ -91,7 +97,7 @@ def materialize_chunks(
         prefix = f"{session_prefix}/{chunk_id}"
         keys = store.list_prefix(bucket, prefix)
         if not keys:
-            raise ChunkNotFound(chunk_id)
+            raise ChunkNotFound(chunk_id, bucket=bucket, session_prefix=session_prefix)
         for key in keys:
             rel = key[len(session_prefix) :].lstrip("/")
             if not rel.startswith(chunk_id + "/"):
@@ -106,7 +112,7 @@ def materialize_chunks(
         poses = dest / chunk_id / "poses_full.npy"
         frames = dest / chunk_id / "frames"
         if not poses.is_file() or not frames.is_dir():
-            raise ChunkNotFound(chunk_id)
+            raise ChunkNotFound(chunk_id, bucket=bucket, session_prefix=session_prefix)
     for name in SESSION_SIDECARS:
         key = f"{session_prefix}/{name}"
         if not store.exists(bucket, key):

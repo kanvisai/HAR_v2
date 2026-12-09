@@ -41,6 +41,7 @@ Comandos:
   recover-mmcv            Borra build de mmcv fallido y relanza up (conserva checkpoint)
   smoke <sesión> <chunk>   Prueba MinIO real (gRPC dentro del contenedor en marcha)
   smoke --on-host ...      Igual pero con python3 del host (requiere pip install grpcio)
+  minio-ls <sesión> [--chunk chunk_NNN]  Lista claves/chunks (mismo MinIO que el contenedor)
   smoke-local           pytest sin MinIO (4 tests en memoria)
   smoke-docker          smoke-local dentro de la imagen (sin MinIO)
 
@@ -285,6 +286,29 @@ cmd_smoke() {
     "${smoke_args[@]}"
 }
 
+cmd_minio_ls() {
+  if [[ $# -lt 1 ]]; then
+    echo "Uso: $(basename "$0") minio-ls <session_id|prefijo> [--chunk chunk_001]" >&2
+    exit 2
+  fi
+  export KANVIS_MINIO_BUCKET="${KANVIS_MINIO_BUCKET:-kanvis-chunks}"
+  export KANVIS_SESSION_PREFIX_TEMPLATE="${KANVIS_SESSION_PREFIX_TEMPLATE:-sessions/{id}}"
+  if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
+    exit 1
+  fi
+  echo "==> minio-ls vía docker exec $CONTAINER"
+  docker exec \
+    -e MINIO_ENDPOINT \
+    -e MINIO_ACCESS_KEY \
+    -e MINIO_SECRET_KEY \
+    -e "MINIO_SECURE=${MINIO_SECURE:-0}" \
+    -e KANVIS_MINIO_BUCKET \
+    -e KANVIS_SESSION_PREFIX_TEMPLATE \
+    "$CONTAINER" \
+    python3 /opt/har_v2/object_detection/service/minio_list_session.py "$@"
+}
+
 cmd_smoke_local() {
   cd "$OD"
   python3 -m pytest tests/test_hand_service_smoke.py -q --tb=short
@@ -309,6 +333,7 @@ case "${1:-}" in
   recover-miniforge) shift; cmd_recover_miniforge "$@" ;;
   recover-mmcv) shift; cmd_recover_mmcv "$@" ;;
   smoke) shift; cmd_smoke "$@" ;;
+  minio-ls) shift; cmd_minio_ls "$@" ;;
   smoke-local) cmd_smoke_local ;;
   smoke-docker) cmd_smoke_docker ;;
   -h|--help|help|"") usage ;;
