@@ -31,7 +31,7 @@ usage() {
 Uso: $(basename "$0") <comando> [args]
 
 Comandos:
-  up [--build]          Construye (si --build o no hay imagen) y arranca en segundo plano
+  up [--build] [--no-wait]   Build, arranca y espera bootstrap + gRPC (1ª vez: clone + pesos + mmcv)
   down                  Para y elimina el contenedor
   restart [--build]     down + up
   status                Estado del contenedor
@@ -59,11 +59,106 @@ need_minio_env() {
   [[ "$miss" -eq 0 ]] || exit 1
 }
 
+wait_for_container_ready() {
+  local timeout="${KANVIS_DEPLOY_TIMEOUT_SEC:-7200}"
+  local start
+  start=$(date +%s)
+  local last_line=""
+  echo "==> esperando bootstrap HOI-DETR + arranque gRPC (máx. ${timeout}s; 1ª vez puede tardar mucho)…"
+  while true; do
+    if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+      echo "ERROR: el contenedor se ha parado. Últimos logs:" >&2
+      docker logs --tail 50 "$CONTAINER" 2>&1 || true
+      return 1
+    fi
+    if docker logs "$CONTAINER" 2>&1 | grep -q "kanvis-harhoi listening"; then
+      echo "==> servicio gRPC arriba"
+      return 0
+    fi
+    local line
+    line=$(docker logs "$CONTAINER" 2>&1 | grep -E '\[bootstrap\]|kanvis-harhoi' | tail -1 || true)
+    if [[ -n "$line" && "$line" != "$last_line" ]]; then
+      echo "    $line"
+      last_line="$line"
+    fi
+    if (( $(date +%s) - start > timeout )); then
+      echo "ERROR: timeout (${timeout}s). Sigue en segundo plano; revisa ./deploy.sh logs" >&2
+      return 1
+    fi
+    sleep 10
+  done
+}
+
+print_verify_report() {
+  echo ""
+  echo "=== Comprobación del deploy ==="
+  local fail=0
+  report() {
+    local label="$1"
+    local code="$2"
+    if [[ "$code" -eq 0 ]]; then
+      echo "  OK   $label"
+    else
+      echo "  FAIL $label"
+      fail=$((fail + 1))
+    fi
+  }
+  docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"
+  report "contenedor $CONTAINER en ejecución" $?
+
+  if docker exec "$CONTAINER" test -f /opt/kanvis-harhoi-persist/miniforge3/envs/codetr/.kanvis_hoi_stack_ready; then
+    report "bootstrap HOI (stamp)" 0
+  else
+    report "bootstrap HOI (stamp)" 1
+  fi
+
+  if docker exec "$CONTAINER" bash -c '[[ $(stat -c%s /opt/kanvis-harhoi-persist/HOI-DETR/checkpoints/epoch_5.pth 2>/dev/null || echo 0) -gt 5000000000 ]]'; then
+    report "checkpoint epoch_5.pth (~5.5 GiB)" 0
+  else
+    report "checkpoint epoch_5.pth (~5.5 GiB)" 1
+  fi
+
+  if docker exec "$CONTAINER" /opt/kanvis-harhoi-persist/miniforge3/envs/codetr/bin/python \
+    -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
+    report "PyTorch + CUDA (codetr)" 0
+  else
+    report "PyTorch + CUDA (codetr)" 1
+  fi
+
+  if docker exec "$CONTAINER" /opt/kanvis-harhoi-persist/miniforge3/envs/codetr/bin/python \
+    -c "import mmcv, mmdet" 2>/dev/null; then
+    report "mmcv + mmdet" 0
+  else
+    report "mmcv + mmdet" 1
+  fi
+
+  if docker exec "$CONTAINER" /opt/har_v2/object_detection/service/verify_ready.sh >/dev/null 2>&1; then
+    report "gRPC interno :50051" 0
+  else
+    report "gRPC interno :50051" 1
+  fi
+
+  echo ""
+  if [[ "$fail" -eq 0 ]]; then
+    echo "Deploy correcto. gRPC en el host: 127.0.0.1:${PORT}"
+    echo "  ./deploy.sh smoke <session_id> chunk_003"
+    return 0
+  fi
+  echo "$fail comprobación(es) fallida(s). Ver: ./deploy.sh logs" >&2
+  return 1
+}
+
 cmd_up() {
   local do_build=0
-  if [[ "${1:-}" == "--build" ]]; then
-    do_build=1
-  fi
+  local no_wait=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --build) do_build=1 ;;
+      --no-wait) no_wait=1 ;;
+      *) echo "opción desconocida: $1" >&2; exit 2 ;;
+    esac
+    shift
+  done
   need_minio_env
   DATA_VOL="${KANVIS_HARHOI_DATA_VOLUME:-kanvis-harhoi-data}"
   if [[ "$do_build" -eq 1 ]] || ! docker image inspect "$IMAGE" &>/dev/null; then
@@ -92,9 +187,12 @@ cmd_up() {
   run_args+=("$IMAGE")
   echo "==> docker ${run_args[*]}"
   docker "${run_args[@]}"
-  echo "==> escuchando en 127.0.0.1:${PORT}"
-  echo "    la 1ª vez el entrypoint clona HOI-DETR, baja ~5.5 GB y compila mmcv: ./deploy.sh logs"
-  echo "    prueba: ./deploy.sh smoke <session_id> chunk_003"
+  if [[ "$no_wait" -eq 1 ]]; then
+    echo "==> contenedor lanzado (--no-wait). Progreso: ./deploy.sh logs"
+    return 0
+  fi
+  wait_for_container_ready
+  print_verify_report
 }
 
 cmd_down() {

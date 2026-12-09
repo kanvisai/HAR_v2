@@ -39,7 +39,8 @@ COPY object_detection /opt/har_v2/object_detection
 RUN python3 -m pip install --no-cache-dir \
         -r /opt/har_v2/object_detection/service/requirements.txt \
     && chmod +x /opt/har_v2/object_detection/service/entrypoint.sh \
-        /opt/har_v2/object_detection/service/ensure_hoi_stack.sh
+        /opt/har_v2/object_detection/service/ensure_hoi_stack.sh \
+        /opt/har_v2/object_detection/service/verify_ready.sh
 
 ENV PYTHONPATH=/opt/har_v2/object_detection:/opt/har_v2/har:/opt/har_v2/har_frames
 WORKDIR /opt/har_v2/object_detection
