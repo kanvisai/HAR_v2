@@ -339,6 +339,19 @@ def shutdown() -> None:
             _client_key = None
 
 
+def warmup_worker(cfg: dict | None = None) -> dict[str, Any]:
+    """Load the persistent HOI worker once (CUDA). Safe to call at process startup."""
+    hoi_cfg = dict(cfg or {})
+    if not hoi_cfg.get("enabled", True):
+        return {"warmed": False, "reason": "disabled"}
+    if not available(hoi_cfg):
+        return {"warmed": False, "reason": "not_installed", "paths": _path_status(hoi_cfg)}
+    reset_infer_stats()
+    _get_client(hoi_cfg)
+    snap = infer_stats_snapshot()
+    return {"warmed": True, **snap}
+
+
 def run_hoi_detr(
     bgr: np.ndarray,
     crop: WristCrop | None,

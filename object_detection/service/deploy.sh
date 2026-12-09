@@ -82,6 +82,7 @@ wait_for_container_ready() {
     fi
     local line
     line=$(docker logs "$CONTAINER" 2>&1 | grep -E '\[bootstrap\]|kanvis-harhoi' | tail -1 || true)
+    # warm-up HOI (~15s GPU) aparece como "kanvis-harhoi hoi warmup" antes de "listening"
     if [[ -n "$line" && "$line" != "$last_line" ]]; then
       echo "    $line"
       last_line="$line"
