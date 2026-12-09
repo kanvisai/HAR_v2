@@ -16,13 +16,7 @@ if str(OD) not in sys.path:
 
 from service import kanvis_hand_pb2 as pb  # noqa: E402
 from service import kanvis_hand_pb2_grpc as pb_grpc  # noqa: E402
-
-
-def session_prefix_from_id(session_id: str, template: str) -> str:
-    session_id = session_id.strip().strip("/")
-    if "/" in session_id:
-        return session_id
-    return template.replace("{id}", session_id)
+from service.materialize import build_session_prefix  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -52,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=None, help="Escribir JSONs a este fichero")
     args = parser.parse_args(argv)
 
-    prefix = session_prefix_from_id(args.session, args.session_prefix_template)
+    prefix = build_session_prefix(args.session, args.session_prefix_template)
     chunk = args.chunk.strip()
     if not chunk.startswith("chunk_"):
         print("error: chunk debe ser chunk_NNN", file=sys.stderr)
