@@ -163,7 +163,8 @@ class TheftFilterMinioViewer:
     def __init__(self, master: tk.Tk) -> None:
         self.master = master
         master.title("Kanvis — HAR v3 + filtro HOI (MinIO → gRPC)")
-        master.geometry("1280x920")
+        master.geometry("1360x880")
+        master.minsize(1024, 640)
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
         self._session_prefix = ""
@@ -185,7 +186,7 @@ class TheftFilterMinioViewer:
         self.var_session = tk.StringVar(
             value=os.environ.get(
                 "KANVIS_VIEWER_SESSION",
-                "sessions/cliente-demo/.../f816bee88ac84ca5ac44701a280c43a2",
+                "f816bee88ac84ca5ac44701a280c43a2",
             )
         )
         self.var_bucket = tk.StringVar(
@@ -204,7 +205,9 @@ class TheftFilterMinioViewer:
             value=os.environ.get("KANVIS_HAND_HOST", "127.0.0.1")
         )
         self.var_grpc_port = tk.StringVar(value=str(default_port))
-        self.status_var = tk.StringVar(value="Listo. Carga sesión en MinIO.")
+        self.status_var = tk.StringVar(
+            value="① Listar chunks → ② Ejecutar filtro → clic fila → vídeo a la derecha."
+        )
 
         self._build_ui()
         master.bind("<space>", lambda _e: self._toggle_video_play())
@@ -226,81 +229,89 @@ class TheftFilterMinioViewer:
         ttk.Entry(top, textvariable=self.var_grpc_port, width=6).grid(row=1, column=5, sticky="w")
         top.columnconfigure(1, weight=1)
 
-        btn_row = ttk.Frame(self.master, padding=(8, 0))
+        btn_row = ttk.Frame(self.master, padding=(8, 4))
         btn_row.pack(fill=tk.X)
-        ttk.Button(btn_row, text="1. Resolver + listar chunks", command=self.load_session).pack(
-            side=tk.LEFT, padx=4
+        ttk.Button(btn_row, text="① Listar chunks", command=self.load_session).pack(
+            side=tk.LEFT, padx=2
         )
-        ttk.Button(btn_row, text="2. Ejecutar TODOS los chunks", command=self.run_all).pack(
-            side=tk.LEFT, padx=4
+        ttk.Button(btn_row, text="② Filtro (todos)", command=self.run_all).pack(
+            side=tk.LEFT, padx=2
         )
-        ttk.Button(btn_row, text="Ejecutar chunk seleccionado", command=self.run_selected).pack(
-            side=tk.LEFT, padx=4
+        ttk.Button(btn_row, text="② Filtro (fila)", command=self.run_selected).pack(
+            side=tk.LEFT, padx=2
         )
-        ttk.Button(btn_row, text="Detener", command=self.stop_run).pack(side=tk.LEFT, padx=4)
-        ttk.Label(btn_row, textvariable=self.status_var, wraplength=520).pack(
-            side=tk.LEFT, padx=12
+        ttk.Button(btn_row, text="Detener", command=self.stop_run).pack(side=tk.LEFT, padx=2)
+        ttk.Label(btn_row, textvariable=self.status_var).pack(
+            side=tk.LEFT, padx=10, fill=tk.X, expand=True
         )
 
-        body = ttk.Frame(self.master, padding=8)
-        body.pack(fill=tk.BOTH, expand=True)
-        body.columnconfigure(0, weight=2)
-        body.columnconfigure(1, weight=1)
+        split = ttk.Panedwindow(self.master, orient=tk.HORIZONTAL)
+        split.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
 
-        cols = (
-            "chunk",
-            "verdict",
-            "reason",
-            "final",
-            "wall_s",
-            "hoi_s",
-            "approach",
-            "exit",
+        left = ttk.Frame(split, padding=4)
+        split.add(left, weight=1)
+
+        ttk.Label(left, text="Chunks y veredictos", font=("", 10, "bold")).pack(
+            anchor="w"
         )
-        tree_frame = ttk.Frame(body)
-        self.tree = ttk.Treeview(tree_frame, columns=cols, show="headings", height=16)
+        cols = ("chunk", "verdict", "reason", "wall_s")
+        self._tree_cols = cols
+        tree_wrap = ttk.Frame(left)
+        tree_wrap.pack(fill=tk.X, pady=(2, 6))
+        self.tree = ttk.Treeview(
+            tree_wrap, columns=cols, show="headings", height=7, selectmode="browse"
+        )
+        widths = {"chunk": 88, "verdict": 108, "reason": 140, "wall_s": 52}
         for c in cols:
             self.tree.heading(c, text=c)
-            self.tree.column(c, width=90 if c != "reason" else 140)
-        tree_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        tree_frame.rowconfigure(0, weight=1)
-        tree_frame.columnconfigure(0, weight=1)
-        scroll = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
+            self.tree.column(c, width=widths.get(c, 72), stretch=c == "reason")
+        tree_scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
-        right = ttk.Frame(body)
-        right.grid(row=0, column=1, sticky="nsew")
-        right.rowconfigure(1, weight=1)
-        ttk.Label(right, text="Resumen manos:").grid(row=0, column=0, sticky="w")
+        ttk.Label(left, text="Resumen manos").pack(anchor="w")
         self.summary_txt = tk.Text(
-            right, height=8, wrap=tk.WORD, bg="#12141a", fg="#e8eaed", font=("DejaVu Sans", 11)
-        )
-        self.summary_txt.grid(row=1, column=0, sticky="nsew", pady=4)
-        ttk.Label(right, text="JSON filtro:").grid(row=2, column=0, sticky="w")
-        self.json_txt = tk.Text(
-            right,
-            height=18,
+            left,
+            height=3,
             wrap=tk.WORD,
+            bg="#12141a",
+            fg="#e8eaed",
+            font=("DejaVu Sans", 10),
+        )
+        self.summary_txt.pack(fill=tk.X, pady=(2, 6))
+
+        ttk.Label(left, text="JSON filtro").pack(anchor="w")
+        json_wrap = ttk.Frame(left)
+        json_wrap.pack(fill=tk.BOTH, expand=True)
+        self.json_txt = tk.Text(
+            json_wrap,
+            wrap=tk.NONE,
             bg="#0e1014",
             fg="#9cdcfe",
-            font=("DejaVu Sans Mono", 9),
+            font=("DejaVu Sans Mono", 8),
         )
-        self.json_txt.grid(row=3, column=0, sticky="nsew")
-        right.rowconfigure(3, weight=1)
+        json_scroll_y = ttk.Scrollbar(json_wrap, orient=tk.VERTICAL, command=self.json_txt.yview)
+        json_scroll_x = ttk.Scrollbar(json_wrap, orient=tk.HORIZONTAL, command=self.json_txt.xview)
+        self.json_txt.configure(yscrollcommand=json_scroll_y.set, xscrollcommand=json_scroll_x.set)
+        self.json_txt.grid(row=0, column=0, sticky="nsew")
+        json_scroll_y.grid(row=0, column=1, sticky="ns")
+        json_scroll_x.grid(row=1, column=0, sticky="ew")
+        json_wrap.rowconfigure(0, weight=1)
+        json_wrap.columnconfigure(0, weight=1)
 
-        vid = ttk.LabelFrame(self.master, text="Vídeo — pose + HAR v3 + HOI-DETR (mismo run que el filtro)", padding=6)
-        vid.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 4))
-        vid.rowconfigure(1, weight=1)
-        vid.columnconfigure(0, weight=1)
-        vid_tool = ttk.Frame(vid)
-        vid_tool.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        right = ttk.LabelFrame(split, text="Visualización (pose · HOI-DETR · HAR v3)", padding=6)
+        split.add(right, weight=3)
+        right.rowconfigure(1, weight=1)
+        right.columnconfigure(0, weight=1)
+
+        vid_tool = ttk.Frame(right)
+        vid_tool.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         ttk.Button(vid_tool, text="◀", width=3, command=lambda: self._video_step(-1)).pack(
             side=tk.LEFT, padx=2
         )
-        ttk.Button(vid_tool, text="Play/Pause", command=self._toggle_video_play).pack(
+        ttk.Button(vid_tool, text="▶ Play", command=self._toggle_video_play).pack(
             side=tk.LEFT, padx=2
         )
         ttk.Button(vid_tool, text="▶", width=3, command=lambda: self._video_step(1)).pack(
@@ -314,33 +325,30 @@ class TheftFilterMinioViewer:
             command=self._on_video_slider,
         )
         self.video_slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
-        self.video_pos_var = tk.StringVar(
-            value="Selecciona un chunk (vista pose) · Paso 2 = filtro + HOI/HAR"
-        )
-        ttk.Label(vid_tool, textvariable=self.video_pos_var, width=28).pack(side=tk.LEFT)
+        self.video_pos_var = tk.StringVar(value="① listar → ② filtro → clic en chunk")
+        ttk.Label(vid_tool, textvariable=self.video_pos_var).pack(side=tk.LEFT, padx=4)
         for label, var in (
             ("Pose", self.var_show_pose),
-            ("HOI-DETR", self.var_show_hoi),
-            ("HAR v3", self.var_show_har),
+            ("HOI", self.var_show_hoi),
+            ("HAR", self.var_show_har),
         ):
             ttk.Checkbutton(
                 vid_tool,
                 text=label,
                 variable=var,
                 command=self._draw_video_frame,
-            ).pack(side=tk.LEFT, padx=4)
-        self.video_label = tk.Label(vid, bg="#0a0a0c", fg="#888", text="(sin imagen)")
+            ).pack(side=tk.RIGHT, padx=2)
+
+        self.video_label = tk.Label(right, bg="#0a0a0c", fg="#666", text="(vídeo)")
         self.video_label.grid(row=1, column=0, sticky="nsew")
 
         note = ttk.Label(
             self.master,
-            padding=6,
+            padding=(8, 4),
             text=(
-                "Modo laboratorio: ejecuta el filtro en cada chunk (no solo alarma). "
-                "Tras procesar, selecciona la fila para ver vídeo con overlays. "
-                "Requiere kanvis-harhoi en marcha y MinIO con MINIO_* en entorno o service/.env."
+                "Lab: mismo pipeline que producción (gRPC kanvis-harhoi). "
+                "El vídeo usa overlays del último filtro (lab_overlay). Espacio = play."
             ),
-            wraplength=1100,
             foreground="#666",
         )
         note.pack(fill=tk.X)
@@ -370,7 +378,7 @@ class TheftFilterMinioViewer:
         for item in self.tree.get_children():
             self.tree.delete(item)
         for cid in chunks:
-            self.tree.insert("", tk.END, iid=cid, values=(cid, "", "", "", "", "", "", ""))
+            self.tree.insert("", tk.END, iid=cid, values=(cid, "", "", ""))
         self._set_status(
             f"{len(chunks)} chunks bajo {prefix}. "
             "Paso 2 ejecuta filtro; clic en fila = vídeo (pose); tras paso 2 + HOI/HAR."
@@ -454,18 +462,14 @@ class TheftFilterMinioViewer:
         )
 
     def _update_row(self, res: ChunkResult) -> None:
-        exit_s = res.filter_exit if res.filter_exit >= 0 else res.har_exit
+        reason = (res.reason or res.error or "—")[:48]
         self.tree.item(
             res.chunk_id,
             values=(
                 res.chunk_id,
                 res.verdict or "—",
-                res.reason or res.error or "—",
-                str(res.final) if res.final is not None else "",
+                reason,
                 res.wall_s if res.wall_s is not None else "",
-                res.hoi_infer_s if res.hoi_infer_s is not None else "",
-                res.har_approach if res.har_approach is not None else "",
-                exit_s,
             ),
         )
         self.tree.selection_set(res.chunk_id)
@@ -647,10 +651,14 @@ class TheftFilterMinioViewer:
         )
         rgb = cv2.cvtColor(out, cv2.COLOR_BGR2RGB)
         pil = Image.fromarray(rgb)
-        max_w = 960
-        if pil.width > max_w:
-            scale = max_w / pil.width
-            pil = pil.resize((max_w, int(pil.height * scale)), Image.Resampling.BILINEAR)
+        max_w = 1120
+        max_h = 720
+        scale = min(1.0, max_w / pil.width, max_h / pil.height)
+        if scale < 1.0:
+            pil = pil.resize(
+                (int(pil.width * scale), int(pil.height * scale)),
+                Image.Resampling.BILINEAR,
+            )
         self._photo = ImageTk.PhotoImage(pil)
         self.video_label.configure(image=self._photo, text="")
         ts = row.get("ts_s", round(fr.ts_ms / 1000.0, 2))
