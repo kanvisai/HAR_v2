@@ -26,6 +26,15 @@ def _hand_name(side: str) -> str:
     return "IZQUIERDA" if side == "left" else "DERECHA"
 
 
+def _score_pct(fused: FusedHandFrame | None) -> str:
+    if fused is None:
+        return ""
+    sc = float(getattr(fused, "score", 0.0) or 0.0)
+    if sc <= 0:
+        return ""
+    return f"{sc:.0%}"
+
+
 def hand_verdict_line(
     side: str,
     fused: FusedHandFrame | None,
@@ -49,8 +58,9 @@ def hand_verdict_line(
         return f"Mano {name}: NO EVALUABLE", _REASON_ES["hand_not_visible"]
 
     if lab == "holding":
+        pct = f" ({sc:.0%})" if sc > 0 else ""
         return (
-            f"Mano {name}: CON OBJETO",
+            f"Mano {name}: CON OBJETO{pct}",
             f"Confianza {sc:.0%} · {_REASON_ES.get(reason, reason)}",
         )
     if lab == "empty":
@@ -80,11 +90,16 @@ def frame_headline(
 
     lh, rh = holding(left, left_roi_ok), holding(right, right_roi_ok)
     if lh and rh:
-        return "OBJETO EN AMBAS MANOS (alta confianza)"
+        pl, pr = _score_pct(left), _score_pct(right)
+        bits = [b for b in (f"Izq. {pl}" if pl else "", f"Der. {pr}" if pr else "") if b]
+        extra = f" — {' · '.join(bits)}" if bits else ""
+        return f"OBJETO EN AMBAS MANOS{extra}"
     if lh:
-        return "OBJETO EN MANO IZQUIERDA"
+        pct = _score_pct(left)
+        return f"OBJETO EN MANO IZQUIERDA{f' ({pct})' if pct else ''}"
     if rh:
-        return "OBJETO EN MANO DERECHA"
+        pct = _score_pct(right)
+        return f"OBJETO EN MANO DERECHA{f' ({pct})' if pct else ''}"
 
     if not left_roi_ok and not right_roi_ok:
         return "MANOS NO VISIBLES — SIN AFIRMAR OBJETO"

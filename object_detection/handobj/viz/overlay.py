@@ -71,9 +71,12 @@ def draw_analyzed_frame(
             x0, y0, x1, y1 = roi
             cv2.rectangle(out, (x0, y0), (x1, y1), color, 2, cv2.LINE_AA)
             if opts.on_video_text:
+                roi_tag = f"{side}:{lab}"
+                if fused is not None and lab == "holding" and fused.score > 0:
+                    roi_tag += f" {fused.score:.0%}"
                 cv2.putText(
                     out,
-                    f"{side}:{lab}",
+                    roi_tag,
                     (x0, max(20, y0 - 6)),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.55,
