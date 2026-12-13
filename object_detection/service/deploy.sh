@@ -46,6 +46,7 @@ Comandos:
   smoke-local           pytest sin MinIO (4 tests en memoria)
   smoke-docker          smoke-local dentro de la imagen (sin MinIO)
   theft-viewer          Visor Tk HAR+HOI por chunk (MinIO + gRPC en el mismo contenedor)
+  theft-session <sesión> [--chunk chunk_NNN]  Mismo pipeline sin GUI (SSH; tiempo real en stdout)
 
 Variables (en .env):
   MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_SECURE
@@ -383,6 +384,29 @@ cmd_theft_viewer() {
     python3 /opt/har_v2/object_detection/theft_filter_minio_viewer_tk.py
 }
 
+cmd_theft_session() {
+  if [[ $# -lt 1 ]]; then
+    echo "Uso: $(basename "$0") theft-session <session_id|prefijo> [--chunk chunk_001] [--json-out /tmp/out.json]" >&2
+    exit 2
+  fi
+  if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
+    exit 1
+  fi
+  echo "==> theft-session vía docker exec $CONTAINER (sin Tk)"
+  docker exec \
+    -e KANVIS_HAND_HOST=127.0.0.1 \
+    -e KANVIS_HAND_PORT=50051 \
+    -e MINIO_ENDPOINT \
+    -e MINIO_ACCESS_KEY \
+    -e MINIO_SECRET_KEY \
+    -e "MINIO_SECURE=${MINIO_SECURE:-0}" \
+    -e KANVIS_MINIO_BUCKET \
+    -e KANVIS_SESSION_SEARCH_ROOT \
+    "$CONTAINER" \
+    python3 /opt/har_v2/object_detection/theft_filter_session_cli.py "$@"
+}
+
 cmd_hoi_ping() {
   if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
     echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
@@ -442,6 +466,7 @@ case "${1:-}" in
   minio-ls) shift; cmd_minio_ls "$@" ;;
   hoi-ping) cmd_hoi_ping ;;
   theft-viewer) cmd_theft_viewer ;;
+  theft-session) shift; cmd_theft_session "$@" ;;
   smoke-local) cmd_smoke_local ;;
   smoke-docker) cmd_smoke_docker ;;
   -h|--help|help|"") usage ;;
