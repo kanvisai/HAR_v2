@@ -348,15 +348,29 @@ cmd_theft_viewer() {
     exit 1
   fi
   if [[ -z "${DISPLAY:-}" ]]; then
-    echo "ERROR: DISPLAY no está definido (GUI)." >&2
-    echo "  Desde portátil: ssh -X angel@wudalkot …  y xhost +local:  en el servidor." >&2
-    echo "  En el servidor con monitor: export DISPLAY=:0" >&2
-    echo "  Recrea el contenedor con KANVIS_MOUNT_X11=1 en .env y ./deploy.sh restart --build" >&2
+    echo "ERROR: DISPLAY vacío." >&2
+    echo "  Con VNC: abre una terminal *dentro* del escritorio VNC y vuelve a lanzar (no uses SSH sin GUI)." >&2
+    echo "  No pongas DISPLAY=:0 a mano; usa el que dé: echo \$DISPLAY  (suele ser :1)" >&2
+    echo "  En .env: KANVIS_MOUNT_X11=1  y  ./deploy.sh restart --build" >&2
     exit 1
   fi
-  echo "==> theft-filter MinIO viewer (Tk) en $CONTAINER; gRPC 127.0.0.1:50051"
+  if ! docker exec "$CONTAINER" test -S "/tmp/.X11-unix/X${DISPLAY#:}" 2>/dev/null; then
+    echo "ERROR: el contenedor no ve el socket X11 para DISPLAY=$DISPLAY" >&2
+    echo "  En service/.env: KANVIS_MOUNT_X11=1" >&2
+    echo "  Luego: ./deploy.sh restart --build" >&2
+    echo "  En el host (terminal VNC): ls -la /tmp/.X11-unix/" >&2
+    exit 1
+  fi
+  xauth_host="${XAUTHORITY:-$HOME/.Xauthority}"
+  xauth_args=()
+  if [[ -f "$xauth_host" ]]; then
+    docker cp "$xauth_host" "$CONTAINER:/tmp/.kanvis_xauthority" >/dev/null
+    xauth_args=(-e XAUTHORITY=/tmp/.kanvis_xauthority)
+  fi
+  echo "==> theft-filter MinIO viewer (Tk) en $CONTAINER; DISPLAY=$DISPLAY; gRPC 127.0.0.1:50051"
   docker exec -it \
     -e DISPLAY \
+    "${xauth_args[@]}" \
     -e KANVIS_HAND_HOST=127.0.0.1 \
     -e KANVIS_HAND_PORT=50051 \
     -e MINIO_ENDPOINT \
