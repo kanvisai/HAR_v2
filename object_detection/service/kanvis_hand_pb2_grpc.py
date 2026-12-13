@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-import kanvis_hand_pb2 as kanvis__hand__pb2
+from service import kanvis_hand_pb2 as kanvis__hand__pb2
 
 GRPC_GENERATED_VERSION = '1.84.0'
 GRPC_VERSION = grpc.__version__
