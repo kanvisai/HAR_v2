@@ -444,6 +444,10 @@ def load_session(
             chunk_meta = {}
         dense = _chunk_dense(chunk_meta, fm_root if isinstance(fm_root, dict) else None)
         video_fps = float((fm_root or {}).get("video_fps") or 12.0)
+        chunk_valid: np.ndarray | None = None
+        vm_path = chunk_dir / "valid_mask.npy"
+        if vm_path.is_file():
+            chunk_valid = np.load(vm_path)
 
         for entry in sorted(manifest, key=lambda e: int(e.get("order", 0))):
             fname = entry.get("file")
@@ -488,6 +492,11 @@ def load_session(
                 imgsz=imgsz,
                 conf_row=conf_row,
             )
+            if chunk_valid is not None and 0 <= si < len(chunk_valid) and not bool(
+                chunk_valid[si]
+            ):
+                # Chunk row invalid: do not show merged/playback fallback (ghost skeleton).
+                kpts = np.full((8, 3), np.nan, dtype=np.float64)
             bbox = person_bbox_from_kpts(kpts, w, h)
             ts_ms = frame_ts_ms(
                 entry,
