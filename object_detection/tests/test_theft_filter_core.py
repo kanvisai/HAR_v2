@@ -171,6 +171,33 @@ def test_single_frame_hold_high_conf_between_empty():
     assert result["confidence"] > 0.5
 
 
+def test_hold_then_back_turn_then_empty_aggregate():
+    cfg = FilterConfig(
+        single_frame_hold_min_score=0.9,
+        empty_confirm_after_hold_s=0.34,
+    )
+    fps = 6.0
+    slot = 1.0 / fps
+    labels = "H" + "U" * 10 + "E" * 6
+    obs = []
+    for i, ch in enumerate(labels):
+        e = 0.96 if ch == "H" else (0.92 if ch == "E" else 0.0)
+        on_body = ch == "E"
+        obs.append(Obs(i * slot, slot, ch, e, on_body))
+    result = decide(
+        left=_frames("U" * len(labels), fps),
+        right=obs,
+        t0=0.0,
+        t1=len(labels) / fps,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+        chunk_id="chunk_backturn",
+    )
+    assert result["verdict"] == "tentative_theft", result
+
+
 def test_short_chunk_is_indeterminate():
     cfg = FilterConfig()
     labels = "HE"

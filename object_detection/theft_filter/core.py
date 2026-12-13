@@ -356,6 +356,20 @@ def classify_hand(
         base.reason = "still_holding"
         base.confidence = h_star.mean_e
         return base
+    if e_after:
+        ev = sum(f.slot for f in e_after)
+        mean_e = sum(f.e for f in e_after) / len(e_after)
+        if cfg.meets(ev, cfg.empty_confirm_after_hold_s) and mean_e >= cfg.frame_min_evidence:
+            last_e = max(e_after, key=lambda f: f.t)
+            base.outcome = "TRANSITION"
+            base.reason = "holding_then_visible_empty"
+            base.c_empty = mean_e
+            base.confidence = min(h_star.mean_e, mean_e)
+            base.release_t = h_star.end
+            base.empty_confirm_t = last_e.t + last_e.slot
+            on_body = sum(1 for f in e_after if f.on_body) / len(e_after)
+            base.release_zone = _release_zone(on_body, cfg)
+            return base
     base.outcome = "OPEN_AFTER_HOLD"
     base.reason = "wrists_not_visible"
     base.confidence = cfg.wrists_not_visible_confidence

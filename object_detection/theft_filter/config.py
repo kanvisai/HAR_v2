@@ -17,6 +17,8 @@ class FilterConfig:
     # If >0: one HOI holding frame with mean_e >= this confirms hold (no 1s window). Piloto: 0.9.
     single_frame_hold_min_score: float = 0.0
     empty_confirm_s: float = 0.6667
+    # Tras un hold confirmado: suma de frames E (aunque haya U de espaldas en medio) para cerrar transición.
+    empty_confirm_after_hold_s: float = 0.6667
     return_confirm_s: float = 0.6667
     flicker_max_s: float = 0.34
     unknown_bridge_max_s: float = 0.6667
@@ -67,4 +69,7 @@ def filter_config_from_env(base: FilterConfig | None = None) -> FilterConfig:
     raw = os.environ.get("THEFT_FILTER_SINGLE_FRAME_HOLD_MIN", "").strip()
     if raw:
         cfg.single_frame_hold_min_score = float(raw)
+    raw = os.environ.get("THEFT_FILTER_EMPTY_CONFIRM_AFTER_HOLD_S", "").strip()
+    if raw:
+        cfg.empty_confirm_after_hold_s = float(raw)
     return cfg
