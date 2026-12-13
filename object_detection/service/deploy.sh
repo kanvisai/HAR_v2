@@ -67,6 +67,31 @@ need_minio_env() {
   [[ "$miss" -eq 0 ]] || exit 1
 }
 
+# Copia Xauthority al contenedor en formato que aceptan clientes X fuera del namespace de red del host (Docker).
+copy_xauthority_to_container() {
+  local container="$1"
+  local xauth_host="${XAUTHORITY:-$HOME/.Xauthority}"
+  local dest="/tmp/.kanvis_xauthority"
+  local merged
+  merged="$(mktemp)"
+  chmod 600 "$merged"
+  : >"$merged"
+  if [[ ! -f "$xauth_host" ]]; then
+    rm -f "$merged"
+    echo "ERROR: no existe $xauth_host (necesario para Tk en Docker)" >&2
+    return 1
+  fi
+  if command -v xauth >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
+    xauth nlist "$DISPLAY" 2>/dev/null | sed -e 's/^..../ffff/' | xauth -f "$merged" nmerge - 2>/dev/null || true
+  fi
+  if ! xauth -f "$merged" list 2>/dev/null | grep -q .; then
+    cp "$xauth_host" "$merged"
+  fi
+  docker cp "$merged" "$container:$dest" >/dev/null
+  docker exec "$container" chmod 600 "$dest" 2>/dev/null || true
+  rm -f "$merged"
+}
+
 # Variables de .env que deben llegar al proceso gRPC (docker restart no basta; hace falta recrear contenedor).
 HOI_TUNING_ENV_VARS=(
   HOI_DETR_BATCH_SIZE
@@ -362,16 +387,28 @@ cmd_theft_viewer() {
     echo "  En el host (terminal VNC): ls -la /tmp/.X11-unix/" >&2
     exit 1
   fi
-  xauth_host="${XAUTHORITY:-$HOME/.Xauthority}"
-  xauth_args=()
-  if [[ -f "$xauth_host" ]]; then
-    docker cp "$xauth_host" "$CONTAINER:/tmp/.kanvis_xauthority" >/dev/null
-    xauth_args=(-e XAUTHORITY=/tmp/.kanvis_xauthority)
-  fi
-  echo "==> theft-filter MinIO viewer (Tk) en $CONTAINER; DISPLAY=$DISPLAY; gRPC 127.0.0.1:50051"
-  docker exec -it \
+  copy_xauthority_to_container "$CONTAINER"
+  local docker_uid docker_gid
+  docker_uid="$(id -u)"
+  docker_gid="$(id -g)"
+  echo "==> theft-filter MinIO viewer (Tk) en $CONTAINER; DISPLAY=$DISPLAY; uid=$docker_uid; gRPC 127.0.0.1:50051"
+  if ! docker exec \
+    -u "${docker_uid}:${docker_gid}" \
     -e DISPLAY \
-    "${xauth_args[@]}" \
+    -e XAUTHORITY=/tmp/.kanvis_xauthority \
+    "$CONTAINER" \
+    python3 -c "import tkinter as tk; tk.Tk().destroy()" 2>/dev/null; then
+    echo "ERROR: Tk no conecta al display desde el contenedor." >&2
+    echo "  Host (VNC): export DISPLAY=$DISPLAY; python3 -c \"import tkinter as tk; tk.Tk()\"" >&2
+    echo "  En .env: KANVIS_MOUNT_X11=1  →  ./deploy.sh restart --build" >&2
+    echo "  Si el socket OK pero sigue la auth: en esta terminal VNC ejecuta:" >&2
+    echo "    xhost +si:localuser:$(whoami)" >&2
+    exit 1
+  fi
+  docker exec -it \
+    -u "${docker_uid}:${docker_gid}" \
+    -e DISPLAY \
+    -e XAUTHORITY=/tmp/.kanvis_xauthority \
     -e KANVIS_HAND_HOST=127.0.0.1 \
     -e KANVIS_HAND_PORT=50051 \
     -e MINIO_ENDPOINT \
