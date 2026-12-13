@@ -150,6 +150,7 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                 status=status,
                 har_json=request.har_json,
                 label_only=bool(request.label_only),
+                lab_overlay=bool(request.lab_overlay),
             )
         except Exception as exc:
             reply = _failure_from_exception(exc, request.chunk_id, kind="filter", context=context)
@@ -200,6 +201,7 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
         status: str,
         har_json: str,
         label_only: bool,
+        lab_overlay: bool = False,
     ) -> pb.JsonReply:
         download = [chunk_id]
         next_status = status
@@ -254,6 +256,7 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                         next_status=next_status,
                         har_json=har_path,
                         label_only=label_only,
+                        lab_overlay=lab_overlay,
                     )
         except ChunkNotFound as exc:
             return _input_invalid(chunk_id, str(exc), kind="filter")

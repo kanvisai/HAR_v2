@@ -33,6 +33,8 @@ message TheftFilterRequest {
   string har_json = 6;
   // Do not use in production. Ignores HOI scores.
   bool label_only = 7;
+  // Lab MinIO viewer: attach per-frame HOI + pose overlay in filter JSON (large).
+  bool lab_overlay = 8;
 }
 
 message JsonReply {

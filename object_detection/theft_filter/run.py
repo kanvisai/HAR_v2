@@ -35,10 +35,9 @@ def sibling_next_chunk(chunk_dir: Path) -> Path | None:
     return None
 
 
-def load_har(chunk_dir: Path, har_json: Path | None) -> HarView:
+def load_har_payload(chunk_dir: Path, har_json: Path | None) -> dict[str, Any]:
     if har_json is not None:
-        data = json.loads(har_json.expanduser().read_text(encoding="utf-8"))
-        return _har_from_json(data, source="har_v3")
+        return json.loads(har_json.expanduser().read_text(encoding="utf-8"))
     har_root = Path(__file__).resolve().parents[2] / "har"
     if str(har_root) not in sys.path:
         sys.path.insert(0, str(har_root))
@@ -46,7 +45,16 @@ def load_har(chunk_dir: Path, har_json: Path | None) -> HarView:
         from har_v3_export import har_v3_chunk_report
 
         data = har_v3_chunk_report(chunk_dir)
+        if isinstance(data, dict):
+            return data
     except Exception:
+        pass
+    return {"har_v3": "none"}
+
+
+def load_har(chunk_dir: Path, har_json: Path | None) -> HarView:
+    data = load_har_payload(chunk_dir, har_json)
+    if not isinstance(data, dict):
         return HarView(state="unavailable", source="none")
     return _har_from_json(data, source="har_v3")
 
@@ -200,6 +208,7 @@ def run_chunk(
     har_json: Path | None = None,
     cfg: FilterConfig | None = None,
     label_only: bool = False,
+    lab_overlay: bool = False,
 ) -> dict[str, Any]:
     """Evaluate one alarm chunk. HOI runs here; the verdict itself is pure."""
     cfg = cfg or FilterConfig()
@@ -235,7 +244,10 @@ def run_chunk(
     fps = float(alarm_clip.export_fps)
 
     t0_har = time.perf_counter()
-    har = align_approaches(load_har(chunk_dir, har_json), t0, t1)
+    har_payload = load_har_payload(chunk_dir, har_json)
+    har = align_approaches(
+        _har_from_json(har_payload, source="har_v3"), t0, t1
+    )
     har_v3_s = time.perf_counter() - t0_har
 
     status = next_status or "auto"
@@ -323,6 +335,16 @@ def run_chunk(
             ),
         },
     }
+    if lab_overlay:
+        from theft_filter.lab_overlay import build_lab_overlay
+
+        har_raw = har_payload.get("har_v3")
+        result["lab_overlay"] = build_lab_overlay(
+            alarm_analysis,
+            chunk_id=chunk_dir.name,
+            export_fps=fps,
+            har_v3_raw=har_raw,
+        )
     result["exit_code"] = 0
     return result
 

@@ -126,6 +126,7 @@ def run_har_filter(
                 chunk_id=chunk_id,
                 har_json=har.json,
                 next_chunk_status=next_status,
+                lab_overlay=True,
             ),
             timeout=600,
         )

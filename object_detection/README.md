@@ -19,13 +19,15 @@ cd object_detection
 cd object_detection/service
 # en .env: KANVIS_MOUNT_X11=1
 ./deploy.sh restart --build
-ssh -X …   # o DISPLAY=:0 en el servidor con monitor
+# VNC: export DISPLAY=:1  (no uses :0)
 ./deploy.sh theft-viewer
 ```
 
 gRPC interno `127.0.0.1:50051`; MinIO sale del `.env` del contenedor.
 
-**Host (dev):** `python3 theft_filter_minio_viewer_tk.py` con `pip install grpcio minio`. Ver `docs/C3_ORQUESTADOR_GRPC_HOI.md`.
+Tras **listar** y **ejecutar** chunks, selecciona una fila: el panel **Vídeo** muestra JPEG de MinIO con **pose**, **HOI-DETR** (mano/objeto, mismo run que el filtro vía `lab_overlay`) y banda **HAR v3** cuando hay acercamiento al cuerpo. Atajos: espacio play, ← → fotogramas.
+
+**Host (dev):** `python3 theft_filter_minio_viewer_tk.py` con `pip install grpcio minio pillow`. Ver `docs/C3_ORQUESTADOR_GRPC_HOI.md`.
 
 Default judge is **HOI-DETR** (Hands23 successor, [AhmadDarKhalil/HOI-DETR](https://github.com/AhmadDarKhalil/HOI-DETR)), not Qwen. VLM is off: the 7B model was OOMing the shared RTX 5090.
 
