@@ -139,7 +139,7 @@ def draw_lab_replay_frame(
     show_zones: bool = True,
 ) -> np.ndarray:
     af = overlay_row_to_analyzed_frame(fr, row)
-    out = draw_analyzed_frame(bgr, af, options=opts)
+    out = draw_analyzed_frame(af, bgr, options=opts)
     ts_s = float(row.get("ts_s", fr.ts_ms / 1000.0))
     if show_har and har_events:
         draw_har_v3_banner(out, ts_s=ts_s, har_events=har_events)

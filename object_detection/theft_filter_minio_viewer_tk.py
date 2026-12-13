@@ -180,6 +180,7 @@ class TheftFilterMinioViewer:
         self.var_show_pose = tk.BooleanVar(value=True)
         self.var_show_hoi = tk.BooleanVar(value=True)
         self.var_show_har = tk.BooleanVar(value=True)
+        self._overlay_hint_shown = False
 
         self.var_session = tk.StringVar(
             value=os.environ.get(
@@ -313,7 +314,9 @@ class TheftFilterMinioViewer:
             command=self._on_video_slider,
         )
         self.video_slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
-        self.video_pos_var = tk.StringVar(value="Sin chunk procesado")
+        self.video_pos_var = tk.StringVar(
+            value="Selecciona un chunk (vista pose) · Paso 2 = filtro + HOI/HAR"
+        )
         ttk.Label(vid_tool, textvariable=self.video_pos_var, width=28).pack(side=tk.LEFT)
         for label, var in (
             ("Pose", self.var_show_pose),
@@ -326,7 +329,7 @@ class TheftFilterMinioViewer:
                 variable=var,
                 command=self._draw_video_frame,
             ).pack(side=tk.LEFT, padx=4)
-        self.video_label = ttk.Label(vid)
+        self.video_label = tk.Label(vid, bg="#0a0a0c", fg="#888", text="(sin imagen)")
         self.video_label.grid(row=1, column=0, sticky="nsew")
 
         note = ttk.Label(
@@ -368,9 +371,15 @@ class TheftFilterMinioViewer:
             self.tree.delete(item)
         for cid in chunks:
             self.tree.insert("", tk.END, iid=cid, values=(cid, "", "", "", "", "", "", ""))
-        self._set_status(f"{len(chunks)} chunks bajo {prefix}")
+        self._set_status(
+            f"{len(chunks)} chunks bajo {prefix}. "
+            "Paso 2 ejecuta filtro; clic en fila = vídeo (pose); tras paso 2 + HOI/HAR."
+        )
         self.json_txt.delete("1.0", tk.END)
         self.summary_txt.delete("1.0", tk.END)
+        if chunks:
+            self.tree.selection_set(chunks[0])
+            self._activate_video_chunk(chunks[0], preview_only=True)
 
     def _stub(self) -> pb_grpc.HandInferenceStub:
         target = _grpc_target(self.var_grpc_host.get(), int(self.var_grpc_port.get()))
@@ -461,18 +470,17 @@ class TheftFilterMinioViewer:
         )
         self.tree.selection_set(res.chunk_id)
         self._show_result(res)
-        if res.filter_body and res.filter_body.get("lab_overlay"):
-            self._open_video_for_chunk(res.chunk_id)
+        self._activate_video_chunk(res.chunk_id)
 
     def _on_select(self, _event=None) -> None:
         sel = self.tree.selection()
         if not sel:
             return
-        res = self._results.get(sel[0])
+        cid = sel[0]
+        res = self._results.get(cid)
         if res:
             self._show_result(res)
-            if res.filter_body and res.filter_body.get("lab_overlay"):
-                self._open_video_for_chunk(res.chunk_id)
+        self._activate_video_chunk(cid)
 
     def _show_result(self, res: ChunkResult) -> None:
         self.summary_txt.delete("1.0", tk.END)
@@ -523,23 +531,51 @@ class TheftFilterMinioViewer:
             messagebox.showwarning("MinIO", f"No se pudo cargar vídeo de {chunk_id}:\n{exc}")
             return False
 
-    def _open_video_for_chunk(self, chunk_id: str) -> None:
+    def _has_lab_overlay(self, chunk_id: str) -> bool:
         res = self._results.get(chunk_id)
-        if not res or not (res.filter_body or {}).get("lab_overlay"):
-            self.video_pos_var.set("Ejecuta el chunk para ver overlay")
-            return
+        return bool(res and (res.filter_body or {}).get("lab_overlay"))
+
+    def _activate_video_chunk(self, chunk_id: str, *, preview_only: bool = False) -> None:
         if not self._ensure_chunk_on_disk(chunk_id):
             return
         self._video_chunk = chunk_id
-        n = len(self._clip_frames.get(chunk_id, []))
+        frames = self._clip_frames[chunk_id]
+        n = len(frames)
         self.video_slider.configure(to=max(0, n - 1))
-        self._video_index = int(np.clip(self._video_index, 0, max(0, n - 1)))
-        if self.tree.selection() and self.tree.selection()[0] == chunk_id:
-            pass
-        else:
+        if self._video_index >= n or self._video_index < 0:
             self._video_index = 0
         self.video_slider.set(self._video_index)
+        if self._has_lab_overlay(chunk_id):
+            mode = "pose + HOI-DETR + HAR v3"
+        elif preview_only or not self._results.get(chunk_id):
+            mode = "solo pose (usa botón 2 para filtro y overlays)"
+        else:
+            mode = "sin lab_overlay — rebuild contenedor / git pull"
+        self.video_pos_var.set(f"{chunk_id} · {n} frames · {mode}")
         self._draw_video_frame()
+
+    def _prepare_video_playback(self) -> bool:
+        cid = self._video_chunk
+        if not cid and self.tree.selection():
+            cid = self.tree.selection()[0]
+        if not cid:
+            messagebox.showinfo(
+                "Vídeo",
+                "Primero lista la sesión (botón 1) y selecciona un chunk en la tabla.",
+            )
+            return False
+        if cid not in self._clip_frames and not self._ensure_chunk_on_disk(cid):
+            return False
+        if cid not in self._clip_frames or not self._clip_frames[cid]:
+            messagebox.showwarning(
+                "Vídeo",
+                f"No hay frames en {cid}. Comprueba MinIO (JPEG + poses).",
+            )
+            return False
+        self._video_chunk = cid
+        n = len(self._clip_frames[cid])
+        self.video_slider.configure(to=max(0, n - 1))
+        return True
 
     def _overlay_rows(self, chunk_id: str) -> list[dict]:
         res = self._results.get(chunk_id)
@@ -553,9 +589,25 @@ class TheftFilterMinioViewer:
         res = self._results.get(chunk_id)
         if not res or not res.filter_body:
             return []
-        lab = res.filter_body.get("lab_overlay") or {}
-        ev = lab.get("har_v3_events") or []
-        return ev if isinstance(ev, list) else []
+        body = res.filter_body
+        lab = body.get("lab_overlay") or {}
+        ev = lab.get("har_v3_events")
+        if isinstance(ev, list) and ev:
+            return ev
+        har = body.get("har_v3") or {}
+        approx = har.get("approach_events") or []
+        out = []
+        for e in approx:
+            if isinstance(e, dict):
+                out.append(
+                    {
+                        "hand": e.get("hand"),
+                        "from_s": e.get("start_s", e.get("from_s")),
+                        "to_s": e.get("end_s", e.get("to_s")),
+                        "where": e.get("where", "body"),
+                    }
+                )
+        return out
 
     def _overlay_draw_options(self) -> OverlayDrawOptions:
         return OverlayDrawOptions(
@@ -576,6 +628,11 @@ class TheftFilterMinioViewer:
         fr = frames[i]
         bgr = self._frame_reader.read(fr.image_path, fr.pose_index)
         if bgr is None:
+            self.video_label.configure(
+                image="",
+                text=f"No se lee la imagen:\n{fr.image_path}",
+            )
+            self._photo = None
             return
         row = rows[i] if i < len(rows) else {}
         har_ev = self._har_events(cid)
@@ -595,10 +652,14 @@ class TheftFilterMinioViewer:
             scale = max_w / pil.width
             pil = pil.resize((max_w, int(pil.height * scale)), Image.Resampling.BILINEAR)
         self._photo = ImageTk.PhotoImage(pil)
-        self.video_label.configure(image=self._photo)
+        self.video_label.configure(image=self._photo, text="")
         ts = row.get("ts_s", round(fr.ts_ms / 1000.0, 2))
-        v = (self._results.get(cid) or ChunkResult(chunk_id=cid)).verdict or "—"
-        self.video_pos_var.set(f"{cid} f{i+1}/{len(frames)} t={ts}s · {v}")
+        res = self._results.get(cid)
+        v = (res.verdict if res else None) or "—"
+        mode = "HOI+HAR" if self._has_lab_overlay(cid) else "solo pose"
+        self.video_pos_var.set(
+            f"{cid} f{i + 1}/{len(frames)} t={ts}s · {v} · {mode}"
+        )
 
     def _on_video_slider(self, value: str) -> None:
         try:
@@ -608,6 +669,8 @@ class TheftFilterMinioViewer:
         self._draw_video_frame()
 
     def _video_step(self, delta: int) -> None:
+        if not self._prepare_video_playback():
+            return
         frames = self._clip_frames.get(self._video_chunk, [])
         if not frames:
             return
@@ -617,9 +680,19 @@ class TheftFilterMinioViewer:
         self._draw_video_frame()
 
     def _toggle_video_play(self) -> None:
+        if not self._prepare_video_playback():
+            return
         frames = self._clip_frames.get(self._video_chunk, [])
         if not frames:
             return
+        if not self._has_lab_overlay(self._video_chunk) and not self._overlay_hint_shown:
+            self._overlay_hint_shown = True
+            messagebox.showinfo(
+                "Vídeo",
+                "Reproduciendo solo la pose (JPEG + keypoints).\n\n"
+                "Para ver HOI-DETR y HAR v3 como en el filtro, pulsa:\n"
+                "«2. Ejecutar TODOS los chunks» o «Ejecutar chunk seleccionado».",
+            )
         if self._video_playing:
             self._stop_video_play()
             return
