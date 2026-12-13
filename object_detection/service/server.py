@@ -142,6 +142,16 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
         except RequestError as exc:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
         try:
+            from theft_filter.json_output import JsonDetail, normalize_json_detail
+
+            jd_raw = (request.json_detail or "").strip()
+            json_detail: JsonDetail = normalize_json_detail(
+                jd_raw if jd_raw else None,
+                default=normalize_json_detail(
+                    os.environ.get("THEFT_FILTER_JSON_DETAIL"),
+                    default="minimal",
+                ),
+            )
             reply = self._run_filter(
                 bucket,
                 prefix,
@@ -151,6 +161,7 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                 har_json=request.har_json,
                 label_only=bool(request.label_only),
                 lab_overlay=bool(request.lab_overlay),
+                json_detail=json_detail,
             )
         except Exception as exc:
             reply = _failure_from_exception(exc, request.chunk_id, kind="filter", context=context)
@@ -202,6 +213,7 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
         har_json: str,
         label_only: bool,
         lab_overlay: bool = False,
+        json_detail: str = "minimal",
     ) -> pb.JsonReply:
         download = [chunk_id]
         next_status = status
@@ -257,6 +269,7 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                         har_json=har_path,
                         label_only=label_only,
                         lab_overlay=lab_overlay,
+                        json_detail=json_detail,  # type: ignore[arg-type]
                     )
         except ChunkNotFound as exc:
             return _input_invalid(chunk_id, str(exc), kind="filter")

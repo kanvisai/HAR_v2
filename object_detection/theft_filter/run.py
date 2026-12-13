@@ -11,6 +11,7 @@ from typing import Any
 
 from theft_filter.config import FilterConfig, filter_config_from_env
 from theft_filter.core import ApproachEvent, HarView, Obs, decide, gate_label
+from theft_filter.json_output import JsonDetail, apply_json_detail, json_detail_from_env
 
 
 def resolve_chunk_dir(path: Path) -> Path:
@@ -209,9 +210,11 @@ def run_chunk(
     cfg: FilterConfig | None = None,
     label_only: bool = False,
     lab_overlay: bool = False,
+    json_detail: JsonDetail | None = None,
 ) -> dict[str, Any]:
     """Evaluate one alarm chunk. HOI runs here; the verdict itself is pure."""
     cfg = cfg or filter_config_from_env()
+    detail = json_detail if json_detail is not None else json_detail_from_env()
     chunk_dir = resolve_chunk_dir(chunk_dir)
     from handobj.io.session_loader import load_session
     from handobj.judges import hoi_detr_judge
@@ -223,22 +226,30 @@ def run_chunk(
         alarm_clip = load_session(session_dir, only_chunk=chunk_dir.name, video_sample_fps=None)
         load_session_s = time.perf_counter() - t0
     except Exception as exc:
-        return _fail(chunk_dir.name, "input_invalid", str(exc), exit_code=10)
+        return _fail(chunk_dir.name, "input_invalid", str(exc), exit_code=10, json_detail=detail)
     if not alarm_clip.frames:
-        return _fail(chunk_dir.name, "input_invalid", "no frames in chunk", exit_code=10)
+        return _fail(
+            chunk_dir.name,
+            "input_invalid",
+            "no frames in chunk",
+            exit_code=10,
+            json_detail=detail,
+        )
 
     from theft_filter.pose_gate import assess_clip_pose, result_no_person_in_chunk
 
     pose_assess = assess_clip_pose(alarm_clip)
     fps = float(alarm_clip.export_fps)
     if pose_assess.get("status") == "no_person":
-        return result_no_person_in_chunk(
+        raw = result_no_person_in_chunk(
             chunk_dir.name,
             pose_assess,
             export_fps=fps,
             load_session_s=load_session_s,
             wall_s=time.perf_counter() - wall_start,
         )
+        code = int(raw.pop("exit_code", 0))
+        return {**apply_json_detail(raw, detail), "exit_code": code}
 
     hoi_cfg = _hoi_config()
     hoi_detr_judge.reset_infer_counters()
@@ -247,11 +258,17 @@ def run_chunk(
         alarm_analysis = _analyze(alarm_clip, hoi_cfg)
         hoi_analyze_s = time.perf_counter() - t0
     except Exception as exc:
-        return _fail(chunk_dir.name, "hoi_failed", str(exc), exit_code=20)
+        return _fail(chunk_dir.name, "hoi_failed", str(exc), exit_code=20, json_detail=detail)
 
     left, right = _obs_from_analysis(alarm_analysis, cfg, label_only=label_only)
     if not left:
-        return _fail(chunk_dir.name, "input_invalid", "no observations", exit_code=10)
+        return _fail(
+            chunk_dir.name,
+            "input_invalid",
+            "no observations",
+            exit_code=10,
+            json_detail=detail,
+        )
     t0 = left[0].t
     t1 = left[-1].t + left[-1].slot
 
@@ -360,13 +377,23 @@ def run_chunk(
             chunk_id=chunk_dir.name,
             export_fps=fps,
             har_v3_raw=har_raw,
+            include_pose=detail == "full",
         )
     result["exit_code"] = 0
-    return result
+    payload = apply_json_detail(result, detail)
+    payload["exit_code"] = result["exit_code"]
+    return payload
 
 
-def _fail(chunk_id: str, reason: str, message: str, *, exit_code: int) -> dict[str, Any]:
-    return {
+def _fail(
+    chunk_id: str,
+    reason: str,
+    message: str,
+    *,
+    exit_code: int,
+    json_detail: JsonDetail = "minimal",
+) -> dict[str, Any]:
+    raw = {
         "schema_version": "1.0",
         "filter": "theft_candidate_hoi_har_v3",
         "chunk_id": chunk_id,
@@ -378,3 +405,6 @@ def _fail(chunk_id: str, reason: str, message: str, *, exit_code: int) -> dict[s
         "error": {"code": reason, "message": message, "retryable": reason == "hoi_failed"},
         "exit_code": exit_code,
     }
+    out = apply_json_detail(raw, json_detail)
+    out["exit_code"] = exit_code
+    return out

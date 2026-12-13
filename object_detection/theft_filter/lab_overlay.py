@@ -37,6 +37,7 @@ def build_lab_overlay(
     chunk_id: str,
     export_fps: float,
     har_v3_raw: Any,
+    include_pose: bool = False,
 ) -> dict[str, Any]:
     """Serialize analyzed frames + HAR v3 display events for Tk replay."""
     har_events: list[dict[str, Any]] = []
@@ -48,25 +49,26 @@ def build_lab_overlay(
         kpts = None
         if fr.kpts is not None:
             kpts = fr.kpts.tolist()
-        frames.append(
-            {
-                "i": i,
-                "ts_s": round(fr.ts_ms / 1000.0, 4),
-                "frame_idx": int(fr.frame_idx_global),
-                "left": _hand_dict(af, "left"),
-                "right": _hand_dict(af, "right"),
-                "left_wrist_zone": str(af.left_wrist_zone),
-                "right_wrist_zone": str(af.right_wrist_zone),
-                "left_pocket": bool(af.left_pocket),
-                "right_pocket": bool(af.right_pocket),
-                "person_bbox": list(fr.person_bbox) if fr.person_bbox else None,
-                "kpts": kpts,
-            }
-        )
+        row: dict[str, Any] = {
+            "i": i,
+            "ts_s": round(fr.ts_ms / 1000.0, 4),
+            "frame_idx": int(fr.frame_idx_global),
+            "left": _hand_dict(af, "left"),
+            "right": _hand_dict(af, "right"),
+            "left_wrist_zone": str(af.left_wrist_zone),
+            "right_wrist_zone": str(af.right_wrist_zone),
+            "left_pocket": bool(af.left_pocket),
+            "right_pocket": bool(af.right_pocket),
+        }
+        if include_pose:
+            row["person_bbox"] = list(fr.person_bbox) if fr.person_bbox else None
+            row["kpts"] = kpts
+        frames.append(row)
     return {
         "schema": "kanvis_lab_overlay_v1",
         "chunk_id": chunk_id,
         "export_fps": float(export_fps),
         "har_v3_events": har_events,
+        "pose_included": bool(include_pose),
         "frames": frames,
     }

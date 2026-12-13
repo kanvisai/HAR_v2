@@ -40,6 +40,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Ignore HOI scores and use a constant evidence (shadow only)",
     )
+    parser.add_argument(
+        "--json-detail",
+        choices=("minimal", "standard", "full"),
+        default=None,
+        help="JSON size on stdout (default: THEFT_FILTER_JSON_DETAIL or minimal)",
+    )
+    parser.add_argument(
+        "--lab-overlay",
+        action="store_true",
+        help="Attach lab overlay (for MinIO viewer; still compact unless --json-detail full)",
+    )
     args = parser.parse_args(argv)
     status = None if args.next_chunk_status == "auto" and args.next_chunk is None else args.next_chunk_status
     if args.next_chunk is not None and args.next_chunk_status == "auto":
@@ -50,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
         next_status=status,
         har_json=args.har_json,
         label_only=args.label_only,
+        lab_overlay=args.lab_overlay,
+        json_detail=args.json_detail,
     )
     code = int(result.pop("exit_code", 0))
     json.dump(result, sys.stdout, ensure_ascii=False, indent=2)

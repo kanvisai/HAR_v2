@@ -35,6 +35,8 @@ message TheftFilterRequest {
   bool label_only = 7;
   // Lab MinIO viewer: attach per-frame HOI + pose overlay in filter JSON (large).
   bool lab_overlay = 8;
+  // minimal | standard | full — empty: use THEFT_FILTER_JSON_DETAIL on server (default minimal).
+  string json_detail = 9;
 }
 
 message JsonReply {
