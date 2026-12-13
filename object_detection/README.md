@@ -11,6 +11,18 @@ cd object_detection
 ../har/.venv/bin/python3 hand_object_viewer_tk.py
 ```
 
+### Filtro robo (HAR v3 + HOI) sobre sesión MinIO — visor Tk
+
+Con `kanvis-harhoi` en marcha y `object_detection/service/.env` (MinIO + puerto gRPC):
+
+```bash
+cd object_detection
+pip install grpcio minio   # una vez
+python3 theft_filter_minio_viewer_tk.py
+```
+
+Lista chunks de una sesión, ejecuta `RunHarV3` + `RunTheftFilter` por chunk vía gRPC y muestra veredicto/tiempos en vivo. Ver también `docs/C3_ORQUESTADOR_GRPC_HOI.md`.
+
 Default judge is **HOI-DETR** (Hands23 successor, [AhmadDarKhalil/HOI-DETR](https://github.com/AhmadDarKhalil/HOI-DETR)), not Qwen. VLM is off: the 7B model was OOMing the shared RTX 5090.
 
 ## HOI-DETR (Hands23)
