@@ -134,6 +134,13 @@ def _despeckle(frames: list[Obs], cfg: FilterConfig) -> list[Obs]:
         next_lab = out[evaluable[runs[ri + 1][0]]].y
         lab = out[idxs[0]].y
         if prev_lab == next_lab and prev_lab != lab:
+            peak = max(out[i].e for i in idxs)
+            if (
+                lab == "H"
+                and cfg.single_frame_hold_min_score > 0
+                and peak >= cfg.single_frame_hold_min_score
+            ):
+                continue
             for i in idxs:
                 out[i] = Obs(out[i].t, out[i].slot, "U", 0.0, out[i].on_body)
     return out
@@ -198,7 +205,9 @@ def _confirm(segs: list[Segment], cfg: FilterConfig) -> tuple[list[Segment], lis
     for seg in segs:
         if seg.y == "H":
             thr = cfg.return_confirm_s if had_release else cfg.hold_confirm_s
-            if cfg.meets(seg.evidence_s, thr):
+            if cfg.meets(seg.evidence_s, thr) or cfg.single_frame_hold_ok(
+                seg.mean_e, seg.evidence_s
+            ):
                 seg.confirmed = True
                 seg.confirm_t = seg.start
                 holds.append(seg)

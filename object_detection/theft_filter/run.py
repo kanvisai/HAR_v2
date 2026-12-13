@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from theft_filter.config import FilterConfig
+from theft_filter.config import FilterConfig, filter_config_from_env
 from theft_filter.core import ApproachEvent, HarView, Obs, decide, gate_label
 
 
@@ -211,7 +211,7 @@ def run_chunk(
     lab_overlay: bool = False,
 ) -> dict[str, Any]:
     """Evaluate one alarm chunk. HOI runs here; the verdict itself is pure."""
-    cfg = cfg or FilterConfig()
+    cfg = cfg or filter_config_from_env()
     chunk_dir = resolve_chunk_dir(chunk_dir)
     from handobj.io.session_loader import load_session
     from handobj.judges import hoi_detr_judge

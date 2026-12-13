@@ -1,6 +1,7 @@
 """Defaults from THEFT_CANDIDATE_FILTER_DESIGN_CLAUDE_v2, with frame_min_evidence 0.45."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 
@@ -13,6 +14,8 @@ class FilterConfig:
     body_zone_unknown_counts_as_release: bool = False
 
     hold_confirm_s: float = 1.0
+    # If >0: one HOI holding frame with mean_e >= this confirms hold (no 1s window). Piloto: 0.9.
+    single_frame_hold_min_score: float = 0.0
     empty_confirm_s: float = 0.6667
     return_confirm_s: float = 0.6667
     flicker_max_s: float = 0.34
@@ -52,3 +55,16 @@ class FilterConfig:
 
     def meets(self, duration_s: float, threshold_s: float) -> bool:
         return duration_s >= threshold_s - self.time_eps_s
+
+    def single_frame_hold_ok(self, seg_mean_e: float, evidence_s: float) -> bool:
+        thr = self.single_frame_hold_min_score
+        return thr > 0 and seg_mean_e >= thr and evidence_s >= self.time_eps_s
+
+
+def filter_config_from_env(base: FilterConfig | None = None) -> FilterConfig:
+    """Optional overrides for lab / piloto (env on gRPC container)."""
+    cfg = base or FilterConfig()
+    raw = os.environ.get("THEFT_FILTER_SINGLE_FRAME_HOLD_MIN", "").strip()
+    if raw:
+        cfg.single_frame_hold_min_score = float(raw)
+    return cfg

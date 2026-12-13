@@ -144,6 +144,33 @@ def test_no_approach_shelf_return_is_false_positive():
     assert result["reason"] == "no_body_approach"
 
 
+def test_single_frame_hold_high_conf_between_empty():
+    cfg = FilterConfig(single_frame_hold_min_score=0.9)
+    fps = 6.0
+    labels = "E" * 5 + "H" + "E" * 8
+    slot = 1.0 / fps
+
+    def timeline(sig: str, *, on_body_empty: bool = False):
+        obs = []
+        for i, ch in enumerate(sig):
+            e = 0.96 if ch == "H" else 0.92
+            obs.append(Obs(i * slot, slot, ch, e, on_body_empty and ch == "E"))
+        return obs
+
+    result = decide(
+        left=timeline("E" * len(labels)),
+        right=timeline(labels, on_body_empty=True),
+        t0=0.0,
+        t1=len(labels) / fps,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+    )
+    assert result["verdict"] == "tentative_theft", result
+    assert result["confidence"] > 0.5
+
+
 def test_short_chunk_is_indeterminate():
     cfg = FilterConfig()
     labels = "HE"
