@@ -24,6 +24,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 \
+        python3-tk \
         python3-pip \
         git \
         curl \

@@ -13,15 +13,19 @@ cd object_detection
 
 ### Filtro robo (HAR v3 + HOI) sobre sesión MinIO — visor Tk
 
-Con `kanvis-harhoi` en marcha y `object_detection/service/.env` (MinIO + puerto gRPC):
+**Producción (recomendado):** mismo contenedor `kanvis-harhoi`, sin pip en el host:
 
 ```bash
-cd object_detection
-pip install grpcio minio   # una vez
-python3 theft_filter_minio_viewer_tk.py
+cd object_detection/service
+# en .env: KANVIS_MOUNT_X11=1
+./deploy.sh restart --build
+ssh -X …   # o DISPLAY=:0 en el servidor con monitor
+./deploy.sh theft-viewer
 ```
 
-Lista chunks de una sesión, ejecuta `RunHarV3` + `RunTheftFilter` por chunk vía gRPC y muestra veredicto/tiempos en vivo. Ver también `docs/C3_ORQUESTADOR_GRPC_HOI.md`.
+gRPC interno `127.0.0.1:50051`; MinIO sale del `.env` del contenedor.
+
+**Host (dev):** `python3 theft_filter_minio_viewer_tk.py` con `pip install grpcio minio`. Ver `docs/C3_ORQUESTADOR_GRPC_HOI.md`.
 
 Default judge is **HOI-DETR** (Hands23 successor, [AhmadDarKhalil/HOI-DETR](https://github.com/AhmadDarKhalil/HOI-DETR)), not Qwen. VLM is off: the 7B model was OOMing the shared RTX 5090.
 

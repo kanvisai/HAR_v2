@@ -170,15 +170,19 @@ class TheftFilterMinioViewer:
         self.var_bucket = tk.StringVar(
             value=os.environ.get("KANVIS_MINIO_BUCKET", "kanvis-chunks")
         )
-        self.var_grpc_host = tk.StringVar(
-            value=os.environ.get("KANVIS_HAND_HOST", "127.0.0.1")
-        )
-        self.var_grpc_port = tk.StringVar(
-            value=os.environ.get(
+        in_docker = Path("/.dockerenv").is_file()
+        default_port = (
+            "50051"
+            if in_docker
+            else os.environ.get(
                 "KANVIS_HARHOI_PORT",
                 os.environ.get("KANVIS_HAND_PORT", "55551"),
             )
         )
+        self.var_grpc_host = tk.StringVar(
+            value=os.environ.get("KANVIS_HAND_HOST", "127.0.0.1")
+        )
+        self.var_grpc_port = tk.StringVar(value=str(default_port))
         self.status_var = tk.StringVar(value="Listo. Carga sesión en MinIO.")
 
         self._build_ui()

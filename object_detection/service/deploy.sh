@@ -45,11 +45,13 @@ Comandos:
   hoi-ping                  Prueba arranque del worker HOI-DETR (GPU, una vez)
   smoke-local           pytest sin MinIO (4 tests en memoria)
   smoke-docker          smoke-local dentro de la imagen (sin MinIO)
+  theft-viewer          Visor Tk HAR+HOI por chunk (MinIO + gRPC en el mismo contenedor)
 
 Variables (en .env):
   MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_SECURE
   KANVIS_MINIO_BUCKET, KANVIS_SESSION_SEARCH_ROOT (default sessions/cliente-demo)
   KANVIS_HARHOI_DATA_VOLUME (volumen Docker para HOI-DETR + Miniforge + checkpoint)
+  KANVIS_MOUNT_X11=1    (en up/restart: monta /tmp/.X11-unix para theft-viewer con GUI)
 EOF
 }
 
@@ -238,6 +240,9 @@ cmd_up() {
     -e "KANVIS_SESSION_SEARCH_ROOT=${KANVIS_SESSION_SEARCH_ROOT:-sessions/cliente-demo}"
     -v "${DATA_VOL}:/opt/kanvis-harhoi-persist"
   )
+  if [[ "${KANVIS_MOUNT_X11:-0}" == "1" ]]; then
+    run_args+=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix)
+  fi
   append_hoi_tuning_env run_args
   run_args+=("$IMAGE")
   echo "==> docker ${run_args[*]}"
@@ -337,6 +342,33 @@ cmd_smoke() {
     "${smoke_args[@]}"
 }
 
+cmd_theft_viewer() {
+  if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
+    exit 1
+  fi
+  if [[ -z "${DISPLAY:-}" ]]; then
+    echo "ERROR: DISPLAY no está definido (GUI)." >&2
+    echo "  Desde portátil: ssh -X angel@wudalkot …  y xhost +local:  en el servidor." >&2
+    echo "  En el servidor con monitor: export DISPLAY=:0" >&2
+    echo "  Recrea el contenedor con KANVIS_MOUNT_X11=1 en .env y ./deploy.sh restart --build" >&2
+    exit 1
+  fi
+  echo "==> theft-filter MinIO viewer (Tk) en $CONTAINER; gRPC 127.0.0.1:50051"
+  docker exec -it \
+    -e DISPLAY \
+    -e KANVIS_HAND_HOST=127.0.0.1 \
+    -e KANVIS_HAND_PORT=50051 \
+    -e MINIO_ENDPOINT \
+    -e MINIO_ACCESS_KEY \
+    -e MINIO_SECRET_KEY \
+    -e "MINIO_SECURE=${MINIO_SECURE:-0}" \
+    -e KANVIS_MINIO_BUCKET \
+    -e KANVIS_SESSION_SEARCH_ROOT \
+    "$CONTAINER" \
+    python3 /opt/har_v2/object_detection/theft_filter_minio_viewer_tk.py
+}
+
 cmd_hoi_ping() {
   if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
     echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
@@ -395,6 +427,7 @@ case "${1:-}" in
   smoke) shift; cmd_smoke "$@" ;;
   minio-ls) shift; cmd_minio_ls "$@" ;;
   hoi-ping) cmd_hoi_ping ;;
+  theft-viewer) cmd_theft_viewer ;;
   smoke-local) cmd_smoke_local ;;
   smoke-docker) cmd_smoke_docker ;;
   -h|--help|help|"") usage ;;
