@@ -227,6 +227,19 @@ def run_chunk(
     if not alarm_clip.frames:
         return _fail(chunk_dir.name, "input_invalid", "no frames in chunk", exit_code=10)
 
+    from theft_filter.pose_gate import assess_clip_pose, result_no_person_in_chunk
+
+    pose_assess = assess_clip_pose(alarm_clip)
+    fps = float(alarm_clip.export_fps)
+    if pose_assess.get("status") == "no_person":
+        return result_no_person_in_chunk(
+            chunk_dir.name,
+            pose_assess,
+            export_fps=fps,
+            load_session_s=load_session_s,
+            wall_s=time.perf_counter() - wall_start,
+        )
+
     hoi_cfg = _hoi_config()
     hoi_detr_judge.reset_infer_counters()
     try:
@@ -241,7 +254,6 @@ def run_chunk(
         return _fail(chunk_dir.name, "input_invalid", "no observations", exit_code=10)
     t0 = left[0].t
     t1 = left[-1].t + left[-1].slot
-    fps = float(alarm_clip.export_fps)
 
     t0_har = time.perf_counter()
     har_payload = load_har_payload(chunk_dir, har_json)
@@ -269,14 +281,18 @@ def run_chunk(
         try:
             nxt = resolve_chunk_dir(next_dir)
             next_clip = load_session(nxt.parent, only_chunk=nxt.name, video_sample_fps=None)
-            t0 = time.perf_counter()
-            next_analysis = _analyze(next_clip, hoi_cfg)
-            next_hoi_analyze_s = time.perf_counter() - t0
-            nl, nr = _obs_from_analysis(next_analysis, cfg, label_only=label_only)
+            next_pose = assess_clip_pose(next_clip)
             cap = t1 + cfg.unseen_resolve_window_s + cfg.empty_confirm_s
             margin = 0.5 / max(fps, 1e-6)
-            next_left = [o for o in nl if o.t > t1 - margin and o.t < cap]
-            next_right = [o for o in nr if o.t > t1 - margin and o.t < cap]
+            if next_pose.get("status") == "no_person":
+                next_left, next_right = [], []
+            else:
+                t0 = time.perf_counter()
+                next_analysis = _analyze(next_clip, hoi_cfg)
+                next_hoi_analyze_s = time.perf_counter() - t0
+                nl, nr = _obs_from_analysis(next_analysis, cfg, label_only=label_only)
+                next_left = [o for o in nl if o.t > t1 - margin and o.t < cap]
+                next_right = [o for o in nr if o.t > t1 - margin and o.t < cap]
         except Exception:
             status = "invalid"
             next_left = next_right = None
