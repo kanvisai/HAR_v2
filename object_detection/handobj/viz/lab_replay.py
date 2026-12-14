@@ -158,6 +158,7 @@ def draw_lab_replay_frame(
 ) -> np.ndarray:
     af = overlay_row_to_analyzed_frame(fr, row)
     ts_s = float(row.get("ts_s", fr.ts_ms / 1000.0))
+    # Siempre en theft-viewer / lab replay: misma columna que Mano IZQ./DER.
     har_line = _har_body_overlay_line(ts_s, har_events) if show_har else None
     out = draw_analyzed_frame(af, bgr, options=opts, har_body_line=har_line)
     if show_zones:

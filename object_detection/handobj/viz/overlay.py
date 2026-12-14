@@ -111,7 +111,8 @@ def draw_analyzed_frame(
                             1,
                             cv2.LINE_AA,
                         )
-    if not opts.on_video_text:
+    show_top_panel = opts.on_video_text or bool(har_body_line)
+    if not show_top_panel:
         return out
     ts = fr.ts_ms / 1000.0
     cv2.putText(
@@ -138,7 +139,7 @@ def draw_analyzed_frame(
         hl_color = (120, 180, 255)
     else:
         hl_color = (80, 160, 255)
-    panel_h = 118 if har_body_line else 56
+    panel_h = 130 if har_body_line else 56
     cv2.rectangle(out, (0, 0), (out.shape[1], panel_h), (20, 22, 28), -1)
     cv2.putText(
         out,
@@ -150,36 +151,34 @@ def draw_analyzed_frame(
         2,
         cv2.LINE_AA,
     )
+    line_h = 26
     y = 72
-    if har_body_line:
-        har_yes = har_body_line.strip().lower().startswith("mano al cuerpo: sí")
-        har_color = (80, 120, 255) if har_yes else (150, 150, 150)
+    hand_font = 0.58
+
+    def _panel_line(text: str, color: tuple[int, int, int]) -> None:
+        nonlocal y
         cv2.putText(
             out,
-            har_body_line,
-            (12, 62),
+            text,
+            (12, y),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.58,
-            har_color,
+            hand_font,
+            color,
             2,
             cv2.LINE_AA,
         )
-        y = 88
+        y += line_h
+
+    if har_body_line:
+        har_yes = "sí" in har_body_line.strip().lower().split(":", 1)[-1]
+        har_color = (80, 120, 255) if har_yes else (150, 150, 150)
+        _panel_line(har_body_line, har_color)
+
     for side, fused, roi in (
         ("left", af.left, af.left_roi),
         ("right", af.right, af.right_roi),
     ):
         short, _det = hand_verdict_line(side, fused, roi_missing=roi is None)
         c = COLORS.get(fused.label if fused else "unknown", (180, 180, 180))
-        cv2.putText(
-            out,
-            short,
-            (12, y),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.58,
-            c,
-            2,
-            cv2.LINE_AA,
-        )
-        y += 26
+        _panel_line(short, c)
     return out

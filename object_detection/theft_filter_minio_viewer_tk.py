@@ -777,12 +777,15 @@ class TheftFilterMinioViewer:
         return out
 
     def _overlay_draw_options(self) -> OverlayDrawOptions:
+        show_hoi = self.var_show_hoi.get()
+        show_har = self.var_show_har.get()
         return OverlayDrawOptions(
             skeleton=self.var_show_pose.get(),
             person_bbox=self.var_show_pose.get(),
-            hand_roi=self.var_show_hoi.get(),
-            obj_bbox=self.var_show_hoi.get(),
-            on_video_text=self.var_show_hoi.get(),
+            hand_roi=show_hoi,
+            obj_bbox=show_hoi,
+            # Panel superior (manos + mano al cuerpo): HOI y/o HAR
+            on_video_text=show_hoi or show_har,
         )
 
     def _draw_video_frame(self) -> None:
