@@ -32,6 +32,14 @@ def test_arm_swing_far_from_body() -> None:
     assert not any_c and not bits
 
 
+def test_both_arms_hanging_while_walking() -> None:
+    k = _kpts_base()
+    k[LW] = [55, 165, 1]
+    k[RW] = [245, 165, 1]
+    any_c, bits = body_contact_hands_summary(k)
+    assert not any_c
+
+
 def test_hand_at_hip_pocket() -> None:
     k = _kpts_base()
     k[LW] = [108, 195, 1]
