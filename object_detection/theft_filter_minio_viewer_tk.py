@@ -3,8 +3,12 @@
 Replayer / lab: sesión en MinIO → HAR v3 + filtro HOI-DETR por chunk (vía gRPC kanvis-harhoi).
 
   cd object_detection
-  # MinIO (listar chunks) + mismo .env que service, o export MINIO_* / KANVIS_*
-  pip install grpcio minio   # si no están
+  # Sin dependencias en el host (recomendado):
+  ./run_theft_viewer_docker.sh          # requiere ./service/deploy.sh up + DISPLAY (VNC)
+  # o: cd service && ./deploy.sh theft-viewer-client [--build]
+
+  # Dev en host:
+  pip install grpcio minio pillow opencv-python-headless
   python3 theft_filter_minio_viewer_tk.py
 
 Túnel desde portátil: ssh -L 55551:127.0.0.1:55551 angel@wudalkot -p 65322

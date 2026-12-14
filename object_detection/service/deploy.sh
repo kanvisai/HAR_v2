@@ -45,14 +45,17 @@ Comandos:
   hoi-ping                  Prueba arranque del worker HOI-DETR (GPU, una vez)
   smoke-local           pytest sin MinIO (4 tests en memoria)
   smoke-docker          smoke-local dentro de la imagen (sin MinIO)
-  theft-viewer          Visor Tk HAR+HOI por chunk (MinIO + gRPC en el mismo contenedor)
+  theft-viewer          Visor Tk dentro del contenedor kanvis-harhoi (requiere KANVIS_MOUNT_X11=1 en up)
+  theft-viewer-client [--build]  Visor Tk en imagen ligera; gRPC en 127.0.0.1:\$PORT (sin pip en el host)
   theft-session <sesión> [--chunk chunk_NNN]  Mismo pipeline sin GUI (SSH; tiempo real en stdout)
 
 Variables (en .env):
   MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_SECURE
   KANVIS_MINIO_BUCKET, KANVIS_SESSION_SEARCH_ROOT (default sessions/cliente-demo)
   KANVIS_HARHOI_DATA_VOLUME (volumen Docker para HOI-DETR + Miniforge + checkpoint)
-  KANVIS_MOUNT_X11=1    (en up/restart: monta /tmp/.X11-unix para theft-viewer con GUI)
+  KANVIS_MOUNT_X11=1       (solo theft-viewer: monta X11 en kanvis-harhoi)
+  KANVIS_MOUNT_OD_SRC=1    (theft-viewer-client: monta object_detection del host, sin rebuild)
+  KANVIS_THEFT_VIEWER_IMAGE  (default kanvis-theft-viewer:1.0.0)
 EOF
 }
 
@@ -90,6 +93,37 @@ copy_xauthority_to_container() {
   docker cp "$merged" "$container:$dest" >/dev/null
   docker exec "$container" chmod 600 "$dest" 2>/dev/null || true
   rm -f "$merged"
+}
+
+# Xauthority en archivo temporal (theft-viewer-client monta el fichero en el contenedor).
+write_xauthority_temp() {
+  local xauth_host="${XAUTHORITY:-$HOME/.Xauthority}"
+  local merged
+  merged="$(mktemp)"
+  chmod 600 "$merged"
+  : >"$merged"
+  if [[ ! -f "$xauth_host" ]]; then
+    rm -f "$merged"
+    echo "ERROR: no existe $xauth_host (necesario para Tk en Docker)" >&2
+    return 1
+  fi
+  if command -v xauth >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
+    xauth nlist "$DISPLAY" 2>/dev/null | sed -e 's/^..../ffff/' | xauth -f "$merged" nmerge - 2>/dev/null || true
+  fi
+  if ! xauth -f "$merged" list 2>/dev/null | grep -q .; then
+    cp "$xauth_host" "$merged"
+  fi
+  printf '%s' "$merged"
+}
+
+require_display_for_tk() {
+  if [[ -z "${DISPLAY:-}" ]]; then
+    echo "ERROR: DISPLAY vacío." >&2
+    echo "  VNC/escritorio: echo \$DISPLAY  (suele ser :1, no :0)" >&2
+    echo "  SSH con GUI: ssh -X … y xhost +si:localuser:\$(whoami) si hace falta" >&2
+    return 1
+  fi
+  return 0
 }
 
 # Variables de .env que deben llegar al proceso gRPC (docker restart no basta; hace falta recrear contenedor).
@@ -386,13 +420,10 @@ cmd_theft_viewer() {
     echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up" >&2
     exit 1
   fi
-  if [[ -z "${DISPLAY:-}" ]]; then
-    echo "ERROR: DISPLAY vacío." >&2
-    echo "  Con VNC: abre una terminal *dentro* del escritorio VNC y vuelve a lanzar (no uses SSH sin GUI)." >&2
-    echo "  No pongas DISPLAY=:0 a mano; usa el que dé: echo \$DISPLAY  (suele ser :1)" >&2
+  require_display_for_tk || {
     echo "  En .env: KANVIS_MOUNT_X11=1  y  ./deploy.sh restart --build" >&2
     exit 1
-  fi
+  }
   if ! docker exec "$CONTAINER" test -S "/tmp/.X11-unix/X${DISPLAY#:}" 2>/dev/null; then
     echo "ERROR: el contenedor no ve el socket X11 para DISPLAY=$DISPLAY" >&2
     echo "  En service/.env: KANVIS_MOUNT_X11=1" >&2
@@ -432,6 +463,69 @@ cmd_theft_viewer() {
     -e KANVIS_SESSION_SEARCH_ROOT \
     "$CONTAINER" \
     python3 /opt/har_v2/object_detection/theft_filter_minio_viewer_tk.py
+}
+
+cmd_theft_viewer_client() {
+  local do_build=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --build) do_build=1 ;;
+      *)
+        echo "Uso: $(basename "$0") theft-viewer-client [--build]" >&2
+        exit 2
+        ;;
+    esac
+    shift
+  done
+  need_minio_env
+  require_display_for_tk || exit 1
+  if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "ERROR: $CONTAINER no está en marcha — ./deploy.sh up  (el visor llama a gRPC en 127.0.0.1:${PORT})" >&2
+    exit 1
+  fi
+  local viewer_image="${KANVIS_THEFT_VIEWER_IMAGE:-kanvis-theft-viewer:1.0.0}"
+  local viewer_dockerfile="$SERVICE_DIR/Dockerfile.viewer"
+  if [[ "$do_build" -eq 1 ]] || ! docker image inspect "$viewer_image" &>/dev/null; then
+    echo "==> docker build $viewer_image (visor Tk, sin GPU)"
+    docker build -f "$viewer_dockerfile" -t "$viewer_image" "$REPO_ROOT"
+  fi
+  local xauth_tmp
+  xauth_tmp="$(write_xauthority_temp)" || exit 1
+  trap 'rm -f "$xauth_tmp"' EXIT
+  local docker_uid docker_gid
+  docker_uid="$(id -u)"
+  docker_gid="$(id -g)"
+  echo "==> theft-filter MinIO viewer (imagen $viewer_image)"
+  echo "    DISPLAY=$DISPLAY  gRPC=127.0.0.1:${PORT}  MinIO=$MINIO_ENDPOINT"
+  local -a run_args=(
+    run --rm -it
+    --network host
+    -u "${docker_uid}:${docker_gid}"
+    -e DISPLAY
+    -e XAUTHORITY=/tmp/.kanvis_xauthority
+    -v /tmp/.X11-unix:/tmp/.X11-unix
+    -v "${xauth_tmp}:/tmp/.kanvis_xauthority:ro"
+    -e KANVIS_HAND_HOST=127.0.0.1
+    -e "KANVIS_HAND_PORT=${PORT}"
+    -e MINIO_ENDPOINT
+    -e MINIO_ACCESS_KEY
+    -e MINIO_SECRET_KEY
+    -e "MINIO_SECURE=${MINIO_SECURE:-0}"
+    -e KANVIS_MINIO_BUCKET
+    -e KANVIS_SESSION_SEARCH_ROOT
+  )
+  if [[ -n "${KANVIS_POSE_DEBUG:-}" ]]; then
+    run_args+=(-e "KANVIS_POSE_DEBUG=${KANVIS_POSE_DEBUG}")
+  fi
+  if [[ -n "${KANVIS_VIEWER_SESSION:-}" ]]; then
+    run_args+=(-e "KANVIS_VIEWER_SESSION=${KANVIS_VIEWER_SESSION}")
+  fi
+  if [[ "${KANVIS_MOUNT_OD_SRC:-0}" == "1" ]]; then
+    echo "    montando $OD → /opt/har_v2/object_detection (ro)"
+    run_args+=(-v "${OD}:/opt/har_v2/object_detection:ro")
+  fi
+  run_args+=("$viewer_image")
+  docker "${run_args[@]}"
 }
 
 cmd_theft_session() {
@@ -516,6 +610,7 @@ case "${1:-}" in
   minio-ls) shift; cmd_minio_ls "$@" ;;
   hoi-ping) cmd_hoi_ping ;;
   theft-viewer) cmd_theft_viewer ;;
+  theft-viewer-client) shift; cmd_theft_viewer_client "$@" ;;
   theft-session) shift; cmd_theft_session "$@" ;;
   smoke-local) cmd_smoke_local ;;
   smoke-docker) cmd_smoke_docker ;;

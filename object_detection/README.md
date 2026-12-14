@@ -13,17 +13,26 @@ cd object_detection
 
 ### Filtro robo (HAR v3 + HOI) sobre sesión MinIO — visor Tk
 
-**Producción (recomendado):** mismo contenedor `kanvis-harhoi`, sin pip en el host:
+**Producción (recomendado):** visor en Docker, sin `pip install` en el host:
 
 ```bash
 cd object_detection/service
-# en .env: KANVIS_MOUNT_X11=1
-./deploy.sh restart --build
-# VNC: export DISPLAY=:1  (no uses :0)
-./deploy.sh theft-viewer
+cp .env.example .env   # MinIO + bucket
+./deploy.sh up --build # servicio gRPC kanvis-harhoi en 127.0.0.1:55551
+
+# Terminal con escritorio (VNC): comprobar DISPLAY
+echo $DISPLAY   # p. ej. :1
+
+cd ..
+./run_theft_viewer_docker.sh --build   # 1ª vez construye kanvis-theft-viewer
+./run_theft_viewer_docker.sh           # GUI; gRPC y MinIO vía .env del service/
 ```
 
-gRPC interno `127.0.0.1:50051`; MinIO sale del `.env` del contenedor.
+Mientras editas el visor: `KANVIS_MOUNT_OD_SRC=1` en `.env` y relanza `./run_theft_viewer_docker.sh` (monta `object_detection/` del host).
+
+**Alternativa:** Tk dentro del contenedor GPU (`KANVIS_MOUNT_X11=1` en `.env`, `./deploy.sh restart`, `./run_theft_viewer_docker.sh --in-service`).
+
+Desde portátil con túnel SSH al gRPC (`ssh -L 55551:127.0.0.1:55551 …`) puedes usar la imagen ligera en local con `KANVIS_HAND_PORT=55551` en el entorno del `docker run` (véase `deploy.sh theft-viewer-client`).
 
 Tras **listar** y **ejecutar** chunks, selecciona una fila: el panel **Vídeo** muestra JPEG de MinIO con **pose**, **HOI-DETR** (mano/objeto, mismo run que el filtro vía `lab_overlay`) y banda **HAR v3** cuando hay acercamiento al cuerpo. Atajos: espacio play, ← → fotogramas.
 
