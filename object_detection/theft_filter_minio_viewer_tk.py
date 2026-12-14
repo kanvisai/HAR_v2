@@ -346,8 +346,18 @@ class TheftFilterMinioViewer:
         ).pack(fill=tk.X, pady=2)
         ttk.Button(pipe, text="Detener filtro", command=self.stop_run).pack(fill=tk.X, pady=2)
 
+        self.var_pose_src = tk.StringVar(
+            value="Poses MinIO: (pulsa ① Listar para ver origen por chunk)"
+        )
+        ttk.Label(
+            left,
+            textvariable=self.var_pose_src,
+            wraplength=420,
+            font=("DejaVu Sans", 9, "bold"),
+        ).pack(fill=tk.X, pady=(4, 2))
+
         ttk.Label(left, text="Veredictos", font=("", 10, "bold")).pack(anchor="w")
-        cols = ("chunk", "verdict", "reason", "olap", "har", "wall_s")
+        cols = ("chunk", "src", "verdict", "reason", "olap", "har", "wall_s")
         self._tree_cols = cols
         tree_wrap = ttk.Frame(left)
         tree_wrap.pack(fill=tk.X, pady=(2, 6))
@@ -355,16 +365,19 @@ class TheftFilterMinioViewer:
             tree_wrap, columns=cols, show="headings", height=11, selectmode="browse"
         )
         self.tree.tag_configure("overlap", foreground="#ffb347")
+        self.tree.tag_configure("chunk_fixed", foreground="#7cfc7c")
         widths = {
-            "chunk": 80,
-            "verdict": 100,
-            "reason": 108,
-            "olap": 52,
-            "har": 40,
-            "wall_s": 44,
+            "chunk": 72,
+            "src": 44,
+            "verdict": 92,
+            "reason": 96,
+            "olap": 48,
+            "har": 36,
+            "wall_s": 40,
         }
         headings = {
             "chunk": "fila",
+            "src": "datos",
             "verdict": "verdict",
             "reason": "reason",
             "olap": "solape",
@@ -486,6 +499,69 @@ class TheftFilterMinioViewer:
     def _ui(self, fn):
         self.master.after(0, fn)
 
+    def _source_short(self, chunk_id: str) -> str:
+        storage = self._chunk_minio_source.get(chunk_id, "")
+        if storage.endswith("_fixed"):
+            return "fixed"
+        if storage and storage == chunk_id:
+            return "orig"
+        return "—"
+
+    def _chunk_tree_tags(self, chunk_id: str) -> tuple[str, ...]:
+        if self._source_short(chunk_id) == "fixed":
+            return ("chunk_fixed",)
+        return ()
+
+    def _update_pose_source_banner(self) -> None:
+        if not self._chunks:
+            self.var_pose_src.set("Poses MinIO: (sin chunks)")
+            return
+        fixed_ids = [
+            c for c in self._chunks if self._source_short(c) == "fixed"
+        ]
+        n = len(fixed_ids)
+        if n == 0:
+            self.var_pose_src.set(
+                "Poses MinIO: ningún chunk_*_fixed en bucket → se usa el export original"
+            )
+        elif n == len(self._chunks):
+            self.var_pose_src.set(
+                f"Poses MinIO: los {n} chunks usan carpeta *_fixed (poses corregidas)"
+            )
+        else:
+            sample = ", ".join(fixed_ids[:4])
+            if len(fixed_ids) > 4:
+                sample += ", …"
+            self.var_pose_src.set(
+                f"Poses MinIO: {n}/{len(self._chunks)} con *_fixed ({sample}); "
+                "resto → original"
+            )
+
+    def _fetch_minio_sources_bg(self, bucket: str, prefix: str, chunks: list[str]) -> None:
+        try:
+            store = store_from_env()
+            for cid in chunks:
+                self._chunk_minio_source[cid] = minio_storage_chunk_prefix(
+                    prefix, cid, store=store, bucket=bucket
+                )
+            self._ui(self._apply_minio_source_ui)
+        except Exception as exc:
+            self._ui(lambda: self.var_pose_src.set(f"Poses MinIO: error al leer bucket ({exc})"))
+
+    def _apply_minio_source_ui(self) -> None:
+        self._update_pose_source_banner()
+        self._rebuild_verdict_tree()
+
+    def _pose_source_summary_line(self, chunk_id: str) -> str:
+        storage = self._chunk_minio_source.get(chunk_id, "")
+        if storage.endswith("_fixed"):
+            return (
+                f"Datos pose: MinIO/{storage} (corregido; gRPC y vídeo usan esto, no {chunk_id})\n\n"
+            )
+        if storage == chunk_id:
+            return f"Datos pose: MinIO/{chunk_id} (original; no hay {chunk_id}_fixed)\n\n"
+        return ""
+
     def load_session(self) -> None:
         try:
             store = store_from_env()
@@ -519,6 +595,11 @@ class TheftFilterMinioViewer:
         self.summary_txt.delete("1.0", tk.END)
         threading.Thread(
             target=self._fetch_overlap_meta_bg,
+            args=(bucket, prefix, chunks),
+            daemon=True,
+        ).start()
+        threading.Thread(
+            target=self._fetch_minio_sources_bg,
             args=(bucket, prefix, chunks),
             daemon=True,
         ).start()
@@ -620,11 +701,13 @@ class TheftFilterMinioViewer:
         p = self._overlap_by_chunk.get(cid)
         if p is not None:
             olap = f"{p.overlap_s}s"
+        src = self._source_short(cid)
         if res is None:
-            return (cid, "", "", olap, "", "")
+            return (cid, src, "", "", olap, "", "")
         reason = (res.reason or res.error or "—")[:42]
         return (
             cid,
+            src,
             res.verdict or "—",
             reason,
             olap,
@@ -638,13 +721,20 @@ class TheftFilterMinioViewer:
         for item in self.tree.get_children():
             self.tree.delete(item)
         for cid in self._chunks:
-            self.tree.insert("", tk.END, iid=cid, values=self._chunk_tree_values(cid))
+            self.tree.insert(
+                "",
+                tk.END,
+                iid=cid,
+                values=self._chunk_tree_values(cid),
+                tags=self._chunk_tree_tags(cid),
+            )
             pair = self._overlap_by_chunk.get(cid)
             if pair is None:
                 continue
             oid = overlap_row_id(pair)
             cols = overlap_tree_columns(pair, self._results)
-            self.tree.insert("", tk.END, iid=oid, values=cols, tags=("overlap",))
+            padded = (cols[0], "—") + cols[1:]
+            self.tree.insert("", tk.END, iid=oid, values=padded, tags=("overlap",))
         if sel_keep and self.tree.exists(sel_keep):
             self.tree.selection_set(sel_keep)
         elif self._chunks:
@@ -656,10 +746,15 @@ class TheftFilterMinioViewer:
             if not self.tree.exists(oid):
                 continue
             cols = overlap_tree_columns(pair, self._results)
-            self.tree.item(oid, values=cols)
+            padded = (cols[0], "—") + cols[1:]
+            self.tree.item(oid, values=padded)
         for cid in self._chunks:
             if self.tree.exists(cid):
-                self.tree.item(cid, values=self._chunk_tree_values(cid))
+                self.tree.item(
+                    cid,
+                    values=self._chunk_tree_values(cid),
+                    tags=self._chunk_tree_tags(cid),
+                )
 
     def refresh_overlap_meta(self) -> None:
         if not self._chunks or not self._session_prefix:
@@ -706,6 +801,11 @@ class TheftFilterMinioViewer:
             self._overlap_by_chunk = {p.chunk_id: p for p in pairs}
             self._overlap_pairs = pairs
             self._ui(lambda: self._rebuild_verdict_tree())
+            for cid in self._chunks:
+                self._chunk_minio_source[cid] = minio_storage_chunk_prefix(
+                    prefix, cid, store=store, bucket=bucket
+                )
+            self._ui(self._apply_minio_source_ui)
         except Exception:
             pass
         for cid in chunk_ids:
@@ -736,8 +836,16 @@ class TheftFilterMinioViewer:
         )
 
     def _update_row(self, res: ChunkResult) -> None:
+        body_src = (res.filter_body or {}).get("chunk_pose_source")
+        if body_src:
+            self._chunk_minio_source[res.chunk_id] = str(body_src)
+            self._update_pose_source_banner()
         if self.tree.exists(res.chunk_id):
-            self.tree.item(res.chunk_id, values=self._chunk_tree_values(res.chunk_id))
+            self.tree.item(
+                res.chunk_id,
+                values=self._chunk_tree_values(res.chunk_id),
+                tags=self._chunk_tree_tags(res.chunk_id),
+            )
         self._refresh_overlap_tree_rows()
         self.tree.selection_set(res.chunk_id)
         self._show_result(res)
@@ -831,7 +939,19 @@ class TheftFilterMinioViewer:
 
     def _show_result(self, res: ChunkResult) -> None:
         self.summary_txt.delete("1.0", tk.END)
+        self.summary_txt.tag_configure("fixed_ok", foreground="#7cfc7c")
         self.summary_txt.tag_configure("har_yes", foreground="#7cfc7c")
+        pose_line = self._pose_source_summary_line(res.chunk_id)
+        if pose_line:
+            tag = "fixed_ok" if "corregido" in pose_line else ""
+            self.summary_txt.insert(tk.END, pose_line, tag if tag else ())
+        body_src = (res.filter_body or {}).get("chunk_pose_source")
+        if body_src:
+            self.summary_txt.insert(
+                tk.END,
+                f"Filtro gRPC confirmó: chunk_pose_source={body_src}\n\n",
+                "fixed_ok" if str(body_src).endswith("_fixed") else "",
+            )
         self.summary_txt.tag_configure("har_no", foreground="#b0b0b0")
         self.summary_txt.tag_configure("har_unk", foreground="#6eb5ff")
         har_block = _har_v3_summary(res.filter_body, res.har_body)
