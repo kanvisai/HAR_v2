@@ -43,6 +43,21 @@ cd /ruta/HAR_v2/har
 | **stdout** | JSON del chunk (§4) |
 | **stderr** | Informe de sincronización pose/JPEG (`hybrid_sync_log`) — útil para soporte |
 
+### 2.2.1 Afinar falsos «mano al cuerpo» al caminar
+
+HAR combina **ROI torso** (muñeca dentro de un rectángulo ampliado), **eje brazo–torso** (`axis_tuck`) y **marcha** (`gait` / `gait_peak`). Con el brazo colgando al andar la muñeca puede entrar en el ROI sin ser un acercamiento real.
+
+Variables en el contenedor gRPC (piloto):
+
+| Variable | Efecto típico |
+|----------|----------------|
+| `HAR_V3_TORSO_ROI_MARGIN=0.06` | Rect torso más ceñido (menos FP brazo al lado). |
+| `HAR_V3_GAIT_ROI_VETO=0.18` | Con marcha ligera, no cuenta `roi+eje` salvo tuck profundo. |
+| `HAR_V3_GAIT_HARD_VETO=0.40` | Más frames vetados como «marcha clara». |
+| `HAR_V3_AXIS_TUCK=0.22` | Exige brazo más pegado para positivo. |
+
+Lab local: `har/.venv/bin/python3 hybrid_arm_probe.py clip.mp4 --gait-hard 0.4 -o trace.csv` y revisar columnas `l_body`, `l_reason`.
+
 ### 2.3 API Python (embebida)
 
 ```python

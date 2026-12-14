@@ -25,6 +25,7 @@ from hybrid_arm_signals import (
     BODY_CONFIRM_DWELL_S,
     HybridTrack,
     confirmed_body_spans,
+    hand_near_config_from_env,
 )
 
 ARM_EN = {"left": "left", "right": "right"}
@@ -119,12 +120,15 @@ def har_v3_chunk_report(chunk_dir: Path) -> dict[str, Any]:
             session_dir,
             pose_policy="chunk_only",
             only_chunk_id=chunk_dir.name,
+            near_cfg=hand_near_config_from_env(),
         )
         print_htb_sync_report(session_dir, session)
         return har_v3_from_chunk_session(session, chunk_dir.name)
     if discover_chunk_dirs(chunk_dir):
         session = HybridChunkSession.build(
-            chunk_dir, pose_policy="chunk_only"
+            chunk_dir,
+            pose_policy="chunk_only",
+            near_cfg=hand_near_config_from_env(),
         )
         print_htb_sync_report(chunk_dir, session)
         reports = [

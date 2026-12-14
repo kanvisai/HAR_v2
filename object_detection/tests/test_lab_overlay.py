@@ -7,6 +7,7 @@ import numpy as np
 
 from handobj.io.session_loader import FrameItem, SessionClip
 from handobj.pipeline import AnalyzedFrame, SessionAnalysis
+from handobj.viz.lab_replay import body_contact_overlay_line
 from theft_filter.lab_overlay import build_lab_overlay
 
 
@@ -39,3 +40,25 @@ def test_build_lab_overlay_minimal() -> None:
     assert len(out["frames"]) == 1
     assert out["har_v3_events"][0]["where"] == "chest"
     assert out["frames"][0]["left_wrist_zone"] == "chest"
+
+
+def test_body_contact_pose_zone_without_har() -> None:
+    line = body_contact_overlay_line(
+        1.0,
+        [],
+        {"left_wrist_zone": "left_pocket", "left_pocket": True},
+        use_har=False,
+    )
+    assert line.startswith("Mano al cuerpo: SÍ")
+    assert "left pocket" in line
+    assert "HAR" not in line
+
+
+def test_body_contact_har_without_pose() -> None:
+    line = body_contact_overlay_line(
+        0.5,
+        [{"hand": "right", "from_s": 0.0, "to_s": 2.0}],
+        {"left_wrist_zone": "free", "right_wrist_zone": "free"},
+        use_har=True,
+    )
+    assert "HAR: der." in line

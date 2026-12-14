@@ -576,6 +576,7 @@ class HybridChunkSession:
                             h,
                             coord_mode=coord_mode,
                             imgsz=imgsz,
+                            torso_margin=cfg_htb.torso_roi_margin,
                         )
                         if vis[arm]
                         else False

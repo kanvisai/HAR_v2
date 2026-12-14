@@ -1,6 +1,7 @@
 """Señales híbridas brazo: FSM + eje torso + ROI imagen (movimiento)."""
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -118,6 +119,32 @@ class HandNearConfig:
     gait_peak_lookback_s: float = 0.65
     motion_min: float = 0.012
     motion_gait_max: float = 0.22
+    # Muñeca dentro del rect de torso (menor = menos FP brazo colgando al andar).
+    torso_roi_margin: float = 0.08
+    # Si gait_peak >= esto, no contar roi+eje salvo tuck muy profundo (contacto).
+    gait_roi_veto: float = 0.22
+
+
+def hand_near_config_from_env(base: HandNearConfig | None = None) -> HandNearConfig:
+    """Overrides vía env en contenedor gRPC (piloto tienda)."""
+    cfg = base or HandNearConfig()
+
+    def _f(key: str) -> float | None:
+        raw = os.environ.get(key, "").strip()
+        return float(raw) if raw else None
+
+    for key, attr in (
+        ("HAR_V3_GAIT_HARD_VETO", "gait_hard_veto"),
+        ("HAR_V3_GAIT_SOFT_HIGH", "gait_soft_high"),
+        ("HAR_V3_AXIS_TUCK", "axis_tuck"),
+        ("HAR_V3_AXIS_TUCK_DEEP", "axis_tuck_deep"),
+        ("HAR_V3_TORSO_ROI_MARGIN", "torso_roi_margin"),
+        ("HAR_V3_GAIT_ROI_VETO", "gait_roi_veto"),
+    ):
+        v = _f(key)
+        if v is not None:
+            setattr(cfg, attr, v)
+    return cfg
 
 
 def gait_peak_recent(
@@ -187,8 +214,12 @@ def hand_near_body(
         return False, "gris_marcha"
 
     if inside_torso and ax <= cfg.axis_tuck:
+        if gp >= cfg.gait_roi_veto and ax > cfg.axis_tuck_deep:
+            return False, "marcha_roi"
         return True, "roi+eje"
     if inside_torso and ax <= cfg.axis_tuck * cfg.axis_tuck_margin:
+        if gp >= cfg.gait_roi_veto and ax > cfg.axis_tuck_deep:
+            return False, "marcha_roi"
         return True, "roi_proximo"
     if (
         inside_torso
@@ -260,9 +291,10 @@ def wrist_inside_torso(
     *,
     coord_mode: str = "video",
     imgsz: int = 640,
+    torso_margin: float = 0.12,
 ) -> bool:
     box = torso_box(
-        pose, w, h, margin=0.12, coord_mode=coord_mode, imgsz=imgsz
+        pose, w, h, margin=torso_margin, coord_mode=coord_mode, imgsz=imgsz
     )
     wp = _pixel(pose, WRIST[arm], w, h, coord_mode=coord_mode, imgsz=imgsz)
     if box is None or wp is None:
@@ -411,6 +443,7 @@ class HybridTrack:
                             h,
                             coord_mode=coord_mode,
                             imgsz=align.inference_imgsz,
+                            torso_margin=cfg_htb.torso_roi_margin,
                         )
                         if vis[arm]
                         else False
