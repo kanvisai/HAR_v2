@@ -35,19 +35,17 @@ from handobj.io.chunk_resolve import (  # noqa: E402
     resolve_chunk_dir,
 )
 from handobj.io.pose_coords import (  # noqa: E402
-    hybrid_pose_kpts_with_fallback,
     kpts_lower_right_glitch,
+    manifest_pose_row_to_kpts,
     pose_space_from_meta_detailed,
 )
 from hybrid_arm_signals import pose_pixel_kpts  # noqa: E402
 from hybrid_chunk_loader import (  # noqa: E402
-    _ClipVideoCache,
     _chunk_dense_jpeg,
     jpeg_video_frame_index,
     pose_global_sequence_id,
-    resolve_overlay_for_frame,
 )
-from kanvis_sync import _inference_imgsz, _load_playback_poses  # noqa: E402
+from kanvis_sync import _inference_imgsz  # noqa: E402
 from pocket_filter.io import load_poses_array  # noqa: E402
 
 _ENV_FILE = ROOT / "service" / ".env"
@@ -138,36 +136,32 @@ def diagnose_chunk_dir(chunk_dir: Path, *, frame: int = 0) -> int:
                 ">>> C1_DATA_SUSPECT: hombro alto en norm con video_normalized — "
                 "revisar fix_session_chunk_pose_coords.py --force o republicación C1"
             )
-    playback, pb_valid = _load_playback_poses(session_dir)
-    merged_path = session_dir / "merged.npy"
-    merged = np.load(merged_path) if merged_path.is_file() else None
-    clip_cache = _ClipVideoCache(session_dir / "clip_buffer.mp4")
     imgsz = _inference_imgsz(session_dir)
-    overlay, source, mode = resolve_overlay_for_frame(
-        local_pose=poses[si],
-        playback=playback,
-        pb_valid=pb_valid,
-        merged=merged,
-        jpeg_video_i=vi,
-        pose_global_i=pose_gi,
-        dense_jpeg=dense,
-        chunk_kmeta=meta,
-        bgr=bgr,
-        clip_cache=clip_cache,
+    kpts, source, mode_out = manifest_pose_row_to_kpts(
+        poses[si],
+        w,
+        h,
+        pose_space=space,
+        pose_space_explicit=explicit,
+        chunk_meta=meta,
+        frames_meta_root=fm_root,
+        imgsz=imgsz,
     )
-    clip_cache.close()
-    kpts, mode_out = hybrid_pose_kpts_with_fallback(
-        overlay, w, h, coord_mode=mode, imgsz=imgsz
-    )
-    kv = pose_pixel_kpts(overlay, w, h, coord_mode="video", imgsz=imgsz)
-    kl = pose_pixel_kpts(overlay, w, h, coord_mode="letterbox", imgsz=imgsz)
+    row_si = poses[si]
+    kv = pose_pixel_kpts(row_si, w, h, coord_mode="video", imgsz=imgsz)
+    kl = pose_pixel_kpts(row_si, w, h, coord_mode="letterbox", imgsz=imgsz)
+    if vi != si:
+        print(
+            f">>> TEMP: clip_f{vi} != source_index {si} "
+            "(correcto usar poses_full[si], no playback)"
+        )
     glitch_v = kpts_lower_right_glitch(
         kv if kv is not None else np.zeros((8, 3)), w, h
     )
     glitch_l = kpts_lower_right_glitch(
         kl if kl is not None else np.zeros((8, 3)), w, h
     )
-    print(f"overlay: [{source}/{mode}] → usado [{mode_out}]")
+    print(f"manifest poses_full[{si}] → proyección [{mode_out}]")
     if kpts is not None and np.isfinite(kpts[0, :2]).all():
         print(f"left shoulder px (elegido): ({kpts[0,0]:.0f}, {kpts[0,1]:.0f})")
     else:

@@ -21,7 +21,7 @@ pose_coordinate_space: video_normalized
 
 Implementación: `c1_video_normalized_row_to_kpts()` en `object_detection/handobj/io/pose_coords.py`.
 
-Chunks **sin** meta explícita → ruta **hybrid** (`resolve_overlay_for_frame` + `pose_pixel_kpts`), como el visor HAR histórico.
+Chunks **sin** meta explícita → misma fila `poses_full[source_index]` con `pose_pixel_kpts` (**video** o **letterbox** según export denso). **No** usar `playback`/`merged` en el filtro/visor (evita desfase temporal mano adelantada).
 
 ## Prueba de un frame (separar datos C1 vs UI)
 

@@ -101,6 +101,51 @@ def count_finite_kpts(kpts: np.ndarray) -> int:
     )
 
 
+def chunk_npy_coord_mode(
+    pose_space: str,
+    pose_space_explicit: bool,
+    chunk_meta: dict[str, Any],
+    frames_meta_root: dict[str, Any] | None,
+) -> str:
+    """Modo para ``poses_full[source_index]`` (sin filas playback/merged)."""
+    if pose_space_explicit and pose_space == SPACE_VIDEO:
+        return "c1"
+    return "video" if jpeg_uses_native_video_pixels(
+        pose_space, chunk_meta, frames_meta_root
+    ) else "letterbox"
+
+
+def manifest_pose_row_to_kpts(
+    row: np.ndarray,
+    jpeg_w: int,
+    jpeg_h: int,
+    *,
+    pose_space: str,
+    pose_space_explicit: bool,
+    chunk_meta: dict[str, Any],
+    frames_meta_root: dict[str, Any] | None,
+    imgsz: int = 640,
+    conf_row: np.ndarray | None = None,
+) -> tuple[np.ndarray, str, str]:
+    """
+    Cada JPEG del manifest → poses_full[source_index] únicamente.
+
+    Evita desfase temporal (playback en clip_f ≠ si).
+    """
+    mode = chunk_npy_coord_mode(
+        pose_space, pose_space_explicit, chunk_meta, frames_meta_root
+    )
+    if mode == "c1":
+        kpts = c1_video_normalized_row_to_kpts(
+            row, jpeg_w, jpeg_h, conf_row=conf_row
+        )
+        return kpts, "chunk_npy", "c1_video"
+    kpts, coord_out = hybrid_pose_kpts_with_fallback(
+        row, jpeg_w, jpeg_h, coord_mode=mode, imgsz=imgsz
+    )
+    return kpts, "chunk_npy", f"manifest_{coord_out}"
+
+
 def hybrid_pose_kpts_with_fallback(
     overlay: np.ndarray,
     jpeg_w: int,
@@ -325,6 +370,8 @@ def pose_projection_debug_line(
     sync = ""
     if jpeg_video_i is not None:
         sync = f" clip_f{jpeg_video_i}"
+        if jpeg_video_i != source_index:
+            sync += f"≠si{source_index}"
         if pose_global_i is not None and jpeg_video_i != pose_global_i:
             sync += f"≠seq{pose_global_i}"
     proj = f" proj={projection}" if projection else ""
