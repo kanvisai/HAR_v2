@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
@@ -130,6 +130,7 @@ class HandNearConfig:
 def hand_near_config_from_env(base: HandNearConfig | None = None) -> HandNearConfig:
     """Overrides vía env en contenedor gRPC (piloto tienda)."""
     cfg = base or HandNearConfig()
+    overrides: dict[str, float | bool] = {}
 
     def _f(key: str) -> float | None:
         raw = os.environ.get(key, "").strip()
@@ -145,10 +146,12 @@ def hand_near_config_from_env(base: HandNearConfig | None = None) -> HandNearCon
     ):
         v = _f(key)
         if v is not None:
-            setattr(cfg, attr, v)
+            overrides[attr] = v
     raw = os.environ.get("HAR_V3_USE_BODY_GEOM", "").strip().lower()
     if raw in ("1", "true", "yes", "on"):
-        cfg.use_body_geom = True
+        overrides["use_body_geom"] = True
+    if overrides:
+        return replace(cfg, **overrides)
     return cfg
 
 
