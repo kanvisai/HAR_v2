@@ -42,23 +42,18 @@ def test_build_lab_overlay_minimal() -> None:
     assert out["frames"][0]["left_wrist_zone"] == "chest"
 
 
-def test_body_contact_pose_zone_without_har() -> None:
+def test_body_contact_overlay_geom_overrides_har() -> None:
+    k = np.full((8, 3), np.nan)
+    k[0] = [100, 80, 1]
+    k[1] = [200, 80, 1]
+    k[6] = [110, 200, 1]
+    k[7] = [190, 200, 1]
+    k[4] = [30, 170, 1]  # lejos
     line = body_contact_overlay_line(
-        1.0,
-        [],
-        {"left_wrist_zone": "left_pocket", "left_pocket": True},
-        use_har=False,
-    )
-    assert line.startswith("Mano al cuerpo: SÍ")
-    assert "left pocket" in line
-    assert "HAR" not in line
-
-
-def test_body_contact_har_without_pose() -> None:
-    line = body_contact_overlay_line(
+        k,
         0.5,
-        [{"hand": "right", "from_s": 0.0, "to_s": 2.0}],
-        {"left_wrist_zone": "free", "right_wrist_zone": "free"},
+        [{"hand": "left", "from_s": 0.0, "to_s": 2.0}],
         use_har=True,
     )
-    assert "HAR: der." in line
+    assert line.startswith("Mano al cuerpo: no")
+    assert "HAR marca" in line

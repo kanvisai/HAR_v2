@@ -784,8 +784,8 @@ class TheftFilterMinioViewer:
             person_bbox=self.var_show_pose.get(),
             hand_roi=show_hoi,
             obj_bbox=show_hoi,
-            # Panel superior (manos + mano al cuerpo): HOI y/o HAR
-            on_video_text=show_hoi or show_har,
+            # Panel superior siempre (manos + contacto geom.); toggles solo ROI/skeleton.
+            on_video_text=True,
         )
 
     def _draw_video_frame(self) -> None:

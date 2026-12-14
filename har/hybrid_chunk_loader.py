@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -581,18 +582,42 @@ class HybridChunkSession:
                         if vis[arm]
                         else False
                     )
-                    near, why = hand_near_body(
-                        pose=overlay,
-                        arm=arm,
-                        axis=ax,
-                        gait=gait_f,
-                        gait_peak=gait_pk,
-                        inside_torso=inside,
-                        torso_motion=motion,
-                        cfg=cfg_htb,
-                    )
-                    if not vis[arm]:
-                        near, why = False, "sin_mano"
+                    near, why = False, "sin_mano"
+                    if vis[arm]:
+                        if cfg_htb.use_body_geom and kpts is not None:
+                            try:
+                                _od = Path(__file__).resolve().parents[1] / "object_detection"
+                                if str(_od) not in sys.path:
+                                    sys.path.insert(0, str(_od))
+                                from handobj.geometry.body_contact import (
+                                    wrist_body_contact_strict,
+                                )
+
+                                near, why, _clr = wrist_body_contact_strict(
+                                    kpts, arm
+                                )
+                            except Exception:
+                                near, why = hand_near_body(
+                                    pose=overlay,
+                                    arm=arm,
+                                    axis=ax,
+                                    gait=gait_f,
+                                    gait_peak=gait_pk,
+                                    inside_torso=inside,
+                                    torso_motion=motion,
+                                    cfg=cfg_htb,
+                                )
+                        else:
+                            near, why = hand_near_body(
+                                pose=overlay,
+                                arm=arm,
+                                axis=ax,
+                                gait=gait_f,
+                                gait_peak=gait_pk,
+                                inside_torso=inside,
+                                torso_motion=motion,
+                                cfg=cfg_htb,
+                            )
                     ext[arm] = False
                     bod[arm] = near
                     zones[arm] = (

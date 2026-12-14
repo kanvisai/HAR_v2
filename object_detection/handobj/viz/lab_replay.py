@@ -6,6 +6,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from handobj.geometry.body_contact import body_contact_hands_summary
 from handobj.fusion.fuse import FusedHandFrame
 from handobj.io.session_loader import FrameItem
 from handobj.judges.base import JudgeResult
@@ -128,34 +129,18 @@ def draw_wrist_zones(
             )
 
 
-_POSE_BODY_ZONES = frozenset({"left_pocket", "right_pocket", "torso"})
-
-
-def _pose_zone_body_parts(row: dict[str, Any]) -> list[str]:
-    """Geometría pose (mismo pipeline que HOI): muñeca en bolsillo/torso."""
-    parts: list[str] = []
-    for side in ("left", "right"):
-        z = str(row.get(f"{side}_wrist_zone") or "unknown")
-        on_body = z in _POSE_BODY_ZONES or bool(row.get(f"{side}_pocket"))
-        if not on_body:
-            continue
-        label = "izq." if side == "left" else "der."
-        z_show = z.replace("_", " ") if z != "unknown" else "bolsillo"
-        parts.append(f"{label} {z_show}")
-    return parts
-
-
 def body_contact_overlay_line(
+    kpts: np.ndarray | None,
     ts_s: float,
     har_events: list[dict[str, Any]],
-    row: dict[str, Any] | None,
     *,
     use_har: bool = True,
 ) -> str:
     """
-    HAR v3 (temporal, ≥1 s) + zona pose por frame (bolsillo/torso).
-    HOI-DETR no clasifica «en cuerpo»; la zona viene de keypoints en analyze_session.
+    Criterio principal: distancia muñeca–landmarks torso (por frame).
+    HAR v3 solo como nota si contradice (tramos ≥1 s, a menudo FP al andar).
     """
+    any_geom, geom_bits = body_contact_hands_summary(kpts)
     har_bits: list[str] = []
     if use_har and har_events:
         for ev in _har_active(ts_s, har_events):
@@ -166,16 +151,14 @@ def body_contact_overlay_line(
                 har_bits.append("der.")
             else:
                 har_bits.append(h)
-    zone_bits = _pose_zone_body_parts(row or {})
 
-    if har_bits or zone_bits:
-        detail: list[str] = []
-        if zone_bits:
-            detail.append("pose: " + ", ".join(zone_bits))
-        if har_bits:
-            detail.append("HAR: " + ", ".join(har_bits))
-        return "Mano al cuerpo: SÍ (" + " · ".join(detail) + ")"
-    return "Mano al cuerpo: no"
+    if any_geom:
+        return "Mano al cuerpo: SÍ (" + ", ".join(geom_bits) + ")"
+
+    line = "Mano al cuerpo: no"
+    if har_bits:
+        line += " · HAR marca " + "+".join(har_bits) + " (geom. lejos)"
+    return line
 
 
 def draw_lab_replay_frame(
@@ -190,16 +173,14 @@ def draw_lab_replay_frame(
 ) -> np.ndarray:
     af = overlay_row_to_analyzed_frame(fr, row)
     ts_s = float(row.get("ts_s", fr.ts_ms / 1000.0))
-    # Misma columna que Mano IZQ./DER.: HAR v3 + zona pose (bolsillo/torso del pipeline HOI).
-    show_body = show_har or bool(
-        (row or {}).get("left_wrist_zone") or (row or {}).get("right_wrist_zone")
-    )
-    har_line = (
-        body_contact_overlay_line(
-            ts_s, har_events, row, use_har=show_har
-        )
-        if show_body
-        else None
+    kpts = fr.kpts
+    if kpts is None and row.get("kpts"):
+        kpts = np.asarray(row["kpts"], dtype=np.float64)
+    har_line = body_contact_overlay_line(
+        kpts,
+        ts_s,
+        har_events,
+        use_har=show_har,
     )
     out = draw_analyzed_frame(af, bgr, options=opts, har_body_line=har_line)
     if show_zones:

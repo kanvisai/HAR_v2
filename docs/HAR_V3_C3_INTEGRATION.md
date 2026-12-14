@@ -55,6 +55,9 @@ Variables en el contenedor gRPC (piloto):
 | `HAR_V3_GAIT_ROI_VETO=0.18` | Con marcha ligera, no cuenta `roi+eje` salvo tuck profundo. |
 | `HAR_V3_GAIT_HARD_VETO=0.40` | Más frames vetados como «marcha clara». |
 | `HAR_V3_AXIS_TUCK=0.22` | Exige brazo más pegado para positivo. |
+| `HAR_V3_USE_BODY_GEOM=1` | Sustituye ROI+eje por **distancia muñeca–landmarks** (misma regla que el theft-viewer). |
+
+Distancia **geométrica** (módulo `handobj.geometry.body_contact`): mínima distancia de la muñeca a los segmentos hombro–cadera / hombro–codo, normalizada por tamaño del torso; contacto si `≤ ~0,26` o bolsillo. No usa HOI-DETR.
 
 Lab local: `har/.venv/bin/python3 hybrid_arm_probe.py clip.mp4 --gait-hard 0.4 -o trace.csv` y revisar columnas `l_body`, `l_reason`.
 

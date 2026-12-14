@@ -123,6 +123,8 @@ class HandNearConfig:
     torso_roi_margin: float = 0.08
     # Si gait_peak >= esto, no contar roi+eje salvo tuck muy profundo (contacto).
     gait_roi_veto: float = 0.22
+    # Usar handobj.body_contact (distancia muñeca–landmarks) en lugar de ROI+HAR legacy.
+    use_body_geom: bool = False
 
 
 def hand_near_config_from_env(base: HandNearConfig | None = None) -> HandNearConfig:
@@ -144,6 +146,9 @@ def hand_near_config_from_env(base: HandNearConfig | None = None) -> HandNearCon
         v = _f(key)
         if v is not None:
             setattr(cfg, attr, v)
+    raw = os.environ.get("HAR_V3_USE_BODY_GEOM", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        cfg.use_body_geom = True
     return cfg
 
 
