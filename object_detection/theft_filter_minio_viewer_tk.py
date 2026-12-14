@@ -1210,6 +1210,19 @@ class TheftFilterMinioViewer:
             show_har=self.var_show_har.get(),
             show_zones=self.var_show_har.get(),
         )
+        if os.environ.get("KANVIS_POSE_DEBUG", "").strip() in ("1", "true", "yes"):
+            line = (getattr(fr, "pose_debug", None) or "").strip()
+            if line:
+                cv2.putText(
+                    out,
+                    line[:120],
+                    (8, out.shape[0] - 12),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (0, 255, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
         rgb = cv2.cvtColor(out, cv2.COLOR_BGR2RGB)
         pil = Image.fromarray(rgb)
         max_w = 1120
@@ -1244,10 +1257,15 @@ class TheftFilterMinioViewer:
             f" · sync poses_full[{fr.pose_index}] "
             f"clip_f{fr.video_frame_index} ord{fr.order_in_chunk}"
         )
+        pose_dbg = ""
+        if os.environ.get("KANVIS_POSE_DEBUG", "").strip() in ("1", "true", "yes"):
+            pd = (getattr(fr, "pose_debug", None) or "").strip()
+            if pd:
+                pose_dbg = f" · {pd}"
         self.video_pos_var.set(
             f"{cid} f{i + 1}/{len(frames)} · "
             f"t={t_chunk:.2f}s/{dur_chunk:.1f}s chunk · sesión {t_sess:.2f}s · "
-            f"{v}{har_bit} · {mode}{src_tag}{sync_dbg}"
+            f"{v}{har_bit} · {mode}{src_tag}{sync_dbg}{pose_dbg}"
         )
 
     def _on_video_slider(self, value: str) -> None:

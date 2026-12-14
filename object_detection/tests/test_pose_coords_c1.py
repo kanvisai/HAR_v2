@@ -3,7 +3,10 @@ from handobj.io.pose_coords import (
     SPACE_VIDEO,
     legacy_prep_to_native_scale,
     norm_to_jpeg_pixels,
+    pose_space_from_meta,
+    select_pose_row_and_video_space,
 )
+import numpy as np
 
 
 def test_legacy_infer_scaled_to_native_jpeg():
@@ -43,3 +46,26 @@ def test_legacy_scale_from_meta_defaults():
     sx, sy = legacy_prep_to_native_scale({}, None, jpeg_w=1280, jpeg_h=720)
     assert sx == 1280 / 640
     assert sy == 720 / 360
+
+
+def test_fixed_chunk_defaults_video_normalized():
+    assert (
+        pose_space_from_meta({}, None, chunk_dir_name="chunk_003_fixed")
+        == SPACE_VIDEO
+    )
+    assert pose_space_from_meta({}, None, chunk_dir_name="chunk_003") == SPACE_LEGACY
+
+
+def test_dense_jpeg_uses_local_pose_not_merged_overlay():
+    local = np.array([[0.5, 0.5, 1.0]])
+    overlay = np.array([[0.9, 0.5, 1.0]])
+    row, vs = select_pose_row_and_video_space(
+        dense_jpeg=True,
+        pose_space=SPACE_VIDEO,
+        chunk_dir_name="chunk_001_fixed",
+        local_pose=local,
+        overlay_pose=overlay,
+        coord_mode="letterbox",
+    )
+    assert vs is True
+    assert row is local

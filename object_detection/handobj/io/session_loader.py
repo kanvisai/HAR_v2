@@ -28,13 +28,23 @@ from kanvis_sync import _inference_imgsz, _load_playback_poses  # noqa: E402
 from handobj.io.chunk_resolve import (  # noqa: E402
     discover_chunk_paths,
     logical_chunk_id_from_dirname,
+    read_materialized_source_marker,
 )
+
+
+def _chunk_storage_name(chunk_dir: Path) -> str:
+    """Nombre en MinIO o carpeta real (p. ej. chunk_001_fixed)."""
+    marked = read_materialized_source_marker(chunk_dir)
+    if marked:
+        return marked.strip()
+    return chunk_dir.name
 from handobj.io.pose_coords import (  # noqa: E402
     SPACE_LEGACY,
     SPACE_VIDEO,
-    legacy_prep_to_native_scale,
-    norm_to_jpeg_pixels,
+    pose_projection_debug_line,
+    pose_row_to_kpts,
     pose_space_from_meta,
+    select_pose_row_and_video_space,
 )
 
 LS, RS, LE, RE, LW, RW, LH, RH = range(8)
@@ -53,6 +63,7 @@ class FrameItem:
     order_in_chunk: int = 0
     video_frame_index: int = 0
     yolo_person_count: int | None = None  # solo si poses vienen de YOLO26
+    pose_debug: str = ""
 
 
 @dataclass
@@ -212,11 +223,15 @@ def load_clip_poses_video(
             break
         h, w = bgr.shape[:2]
         conf_row = None if kp_conf is None else kp_conf[i]
-        kpts = _pose_row_to_kpts(
+        pspace = SPACE_VIDEO if video_space else SPACE_LEGACY
+        kpts = pose_row_to_kpts(
             poses[i],
             w,
             h,
+            pose_space=pspace,
             video_space=video_space,
+            chunk_meta={},
+            frames_meta_root=None,
             imgsz=imgsz,
             conf_row=conf_row,
         )
@@ -303,46 +318,6 @@ def _chunk_dense(chunk_meta: dict, fm: dict | None) -> bool:
     if isinstance(fm, dict) and fm.get("frames_source") == "clip_buffer_dense_export":
         return True
     return False
-
-
-def _pose_row_to_kpts(
-    row: np.ndarray,
-    w: int,
-    h: int,
-    *,
-    video_space: bool,
-    imgsz: int = 640,
-    conf_row: np.ndarray | None = None,
-    pose_space: str = SPACE_VIDEO,
-    legacy_sx: float = 1.0,
-    legacy_sy: float = 1.0,
-) -> np.ndarray:
-    out = np.full((8, 3), np.nan, dtype=np.float64)
-    for j in range(min(8, len(row))):
-        p = row[j]
-        if p.ndim == 0:
-            continue
-        if conf_row is not None and j < len(conf_row) and np.isfinite(conf_row[j]):
-            conf = float(conf_row[j])
-        elif len(p) >= 3 and np.isfinite(p[2]):
-            conf = float(p[2])
-        else:
-            conf = 1.0 if np.isfinite(p[:2]).all() else 0.0
-        pix = norm_to_jpeg_pixels(
-            float(p[0]),
-            float(p[1]),
-            w,
-            h,
-            space=pose_space,
-            legacy_sx=legacy_sx,
-            legacy_sy=legacy_sy,
-            video_space=video_space,
-            imgsz=imgsz,
-        )
-        if pix is None:
-            continue
-        out[j, 0], out[j, 1], out[j, 2] = pix[0], pix[1], conf
-    return out
 
 
 def person_bbox_from_kpts(kpts: np.ndarray, w: int, h: int, margin: float = 0.15):
@@ -455,7 +430,10 @@ def load_session(
             chunk_meta = {}
         dense = _chunk_dense(chunk_meta, fm_root if isinstance(fm_root, dict) else None)
         fm_dict = fm_root if isinstance(fm_root, dict) else None
-        pose_space = pose_space_from_meta(chunk_meta, fm_dict)
+        storage_name = _chunk_storage_name(chunk_dir)
+        pose_space = pose_space_from_meta(
+            chunk_meta, fm_dict, chunk_dir_name=storage_name
+        )
         video_fps = float((fm_root or {}).get("video_fps") or 12.0)
         chunk_valid: np.ndarray | None = None
         vm_path = chunk_dir / "valid_mask.npy"
@@ -481,7 +459,7 @@ def load_session(
             si = int(np.clip(si, 0, len(poses) - 1))
             vi = jpeg_video_frame_index(chunk_meta, entry, video_fps=video_fps)
             pose_gi = pose_global_sequence_id(chunk_meta, si)
-            overlay, _pose_source, coord_mode = resolve_overlay_for_frame(
+            overlay, pose_source, coord_mode = resolve_overlay_for_frame(
                 local_pose=poses[si],
                 playback=playback,
                 pb_valid=pb_valid,
@@ -493,25 +471,38 @@ def load_session(
                 bgr=bgr,
                 clip_cache=clip_cache,
             )
-            video_space = coord_mode == "video"
-            lsx, lsy = legacy_prep_to_native_scale(
-                chunk_meta, fm_dict, jpeg_w=w, jpeg_h=h
+            proj_row, video_space = select_pose_row_and_video_space(
+                dense_jpeg=dense,
+                pose_space=pose_space,
+                chunk_dir_name=storage_name,
+                local_pose=poses[si],
+                overlay_pose=overlay,
+                coord_mode=coord_mode,
             )
-            if pose_space == SPACE_VIDEO:
-                lsx, lsy = 1.0, 1.0
             conf_row = None
             if chunk_conf is not None and 0 <= si < len(chunk_conf):
                 conf_row = chunk_conf[si]
-            kpts = _pose_row_to_kpts(
-                overlay,
+            kpts = pose_row_to_kpts(
+                proj_row,
                 w,
                 h,
+                pose_space=pose_space,
                 video_space=video_space,
+                chunk_meta=chunk_meta,
+                frames_meta_root=fm_dict,
                 imgsz=imgsz,
                 conf_row=conf_row,
+            )
+            dbg = pose_projection_debug_line(
+                entry=entry,
                 pose_space=pose_space,
-                legacy_sx=lsx,
-                legacy_sy=lsy,
+                jpeg_w=w,
+                jpeg_h=h,
+                kpts=kpts,
+                chunk_dir_name=storage_name,
+                pose_source=pose_source,
+                coord_mode=coord_mode,
+                source_index=si,
             )
             if chunk_valid is not None and 0 <= si < len(chunk_valid) and not bool(
                 chunk_valid[si]
@@ -538,6 +529,7 @@ def load_session(
                     pose_index=si,
                     order_in_chunk=int(entry.get("order", 0)),
                     video_frame_index=vi,
+                    pose_debug=dbg,
                 )
             )
             global_i += 1

@@ -23,13 +23,128 @@ def _f(meta: dict[str, Any], key: str) -> float | None:
 def pose_space_from_meta(
     chunk_meta: dict[str, Any],
     frames_meta_root: dict[str, Any] | None,
+    *,
+    chunk_dir_name: str = "",
 ) -> str:
     """Lee pose_coordinate_space de meta.json o cabecera frames_meta."""
     for src in (chunk_meta, frames_meta_root or {}):
         raw = src.get("pose_coordinate_space")
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
+        schema = src.get("pose_coordinate_space_schema")
+        if schema == SCHEMA_V1:
+            return SPACE_VIDEO
+    if chunk_dir_name.endswith("_fixed"):
+        # Republicado C1: coords ya en vídeo; no legacy salvo meta explícita.
+        return SPACE_VIDEO
     return SPACE_LEGACY
+
+
+def manifest_jpeg_size(entry: dict[str, Any]) -> tuple[int | None, int | None]:
+    w = entry.get("jpeg_width")
+    h = entry.get("jpeg_height")
+    try:
+        wi = int(w) if w is not None else None
+        hi = int(h) if h is not None else None
+        return wi, hi
+    except (TypeError, ValueError):
+        return None, None
+
+
+def select_pose_row_and_video_space(
+    *,
+    dense_jpeg: bool,
+    pose_space: str,
+    chunk_dir_name: str,
+    local_pose: np.ndarray,
+    overlay_pose: np.ndarray,
+    coord_mode: str,
+) -> tuple[np.ndarray, bool]:
+    """
+  Una sola fila + modo para proyectar al JPEG decodificado.
+  Denso / video_normalized / _fixed: poses_full[source_index], × ancho/alto decode.
+    """
+    if pose_space == SPACE_LEGACY and not dense_jpeg and not chunk_dir_name.endswith(
+        "_fixed"
+    ):
+        return overlay_pose, coord_mode == "video"
+    return local_pose, True
+
+
+def pose_row_to_kpts(
+    row: np.ndarray,
+    jpeg_w: int,
+    jpeg_h: int,
+    *,
+    pose_space: str,
+    video_space: bool,
+    chunk_meta: dict[str, Any],
+    frames_meta_root: dict[str, Any] | None,
+    imgsz: int = 640,
+    conf_row: np.ndarray | None = None,
+) -> np.ndarray:
+    """Proyección única: esqueleto, bbox y crops muñeca deben usar esto."""
+    lsx, lsy = legacy_prep_to_native_scale(
+        chunk_meta, frames_meta_root, jpeg_w=jpeg_w, jpeg_h=jpeg_h
+    )
+    if pose_space == SPACE_VIDEO:
+        lsx, lsy = 1.0, 1.0
+    out = np.full((8, 3), np.nan, dtype=np.float64)
+    for j in range(min(8, len(row))):
+        p = row[j]
+        if p.ndim == 0:
+            continue
+        if conf_row is not None and j < len(conf_row) and np.isfinite(conf_row[j]):
+            conf = float(conf_row[j])
+        elif len(p) >= 3 and np.isfinite(p[2]):
+            conf = float(p[2])
+        else:
+            conf = 1.0 if np.isfinite(p[:2]).all() else 0.0
+        pix = norm_to_jpeg_pixels(
+            float(p[0]),
+            float(p[1]),
+            jpeg_w,
+            jpeg_h,
+            space=pose_space,
+            legacy_sx=lsx,
+            legacy_sy=lsy,
+            video_space=video_space,
+            imgsz=imgsz,
+        )
+        if pix is None:
+            continue
+        out[j, 0], out[j, 1], out[j, 2] = pix[0], pix[1], conf
+    return out
+
+
+def pose_projection_debug_line(
+    *,
+    entry: dict[str, Any],
+    pose_space: str,
+    jpeg_w: int,
+    jpeg_h: int,
+    kpts: np.ndarray,
+    chunk_dir_name: str,
+    pose_source: str,
+    coord_mode: str,
+    source_index: int,
+) -> str:
+    mw, mh = manifest_jpeg_size(entry)
+    size_warn = ""
+    if mw and mh and (mw != jpeg_w or mh != jpeg_h):
+        size_warn = f" manifest≠decode({mw}×{mh})"
+    sh = kpts[0] if kpts.shape[0] > 0 else np.array([np.nan, np.nan])
+    sh_px = (
+        f"({sh[0]:.0f},{sh[1]:.0f})"
+        if np.isfinite(sh[:2]).all()
+        else "(—)"
+    )
+    fixed = " fixed" if chunk_dir_name.endswith("_fixed") else ""
+    return (
+        f"pose:{pose_space}{fixed} src={pose_source}/{coord_mode} "
+        f"si={source_index} ord={entry.get('order')} "
+        f"decode={jpeg_w}×{jpeg_h}{size_warn} LS_px={sh_px}"
+    )
 
 
 def legacy_prep_to_native_scale(
