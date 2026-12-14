@@ -27,17 +27,78 @@ def pose_space_from_meta(
     chunk_dir_name: str = "",
 ) -> str:
     """Lee pose_coordinate_space de meta.json o cabecera frames_meta."""
+    space, _ = pose_space_from_meta_detailed(
+        chunk_meta, frames_meta_root, chunk_dir_name=chunk_dir_name
+    )
+    return space
+
+
+def pose_space_from_meta_detailed(
+    chunk_meta: dict[str, Any],
+    frames_meta_root: dict[str, Any] | None,
+    *,
+    chunk_dir_name: str = "",
+) -> tuple[str, bool]:
+    """
+    Devuelve (espacio, explícito_en_meta).
+
+    El sufijo ``_fixed`` sin meta no cuenta como explícito (evita proyectar letterbox × WxH).
+    """
     for src in (chunk_meta, frames_meta_root or {}):
         raw = src.get("pose_coordinate_space")
         if isinstance(raw, str) and raw.strip():
-            return raw.strip()
+            return raw.strip(), True
         schema = src.get("pose_coordinate_space_schema")
         if schema == SCHEMA_V1:
-            return SPACE_VIDEO
+            return SPACE_VIDEO, True
     if chunk_dir_name.endswith("_fixed"):
-        # Republicado C1: coords ya en vídeo; no legacy salvo meta explícita.
-        return SPACE_VIDEO
-    return SPACE_LEGACY
+        return SPACE_VIDEO, False
+    return SPACE_LEGACY, False
+
+
+def jpeg_uses_native_video_pixels(
+    pose_space: str,
+    chunk_meta: dict[str, Any],
+    frames_meta_root: dict[str, Any] | None,
+) -> bool:
+    """
+    True → norm_to_jpeg_pixels con video_space (coords 0–1 del frame vídeo × decode WxH).
+
+    Igual que hybrid ``overlay_coord_mode`` para ``chunk_npy`` + export denso real.
+    """
+    if pose_space == SPACE_VIDEO:
+        return True
+    if chunk_meta.get("materialized_from_dense"):
+        return True
+    if chunk_meta.get("frames_uploaded_from_clip_dense"):
+        return True
+    if isinstance(frames_meta_root, dict):
+        if frames_meta_root.get("frames_source") == "clip_buffer_dense_export":
+            return True
+    return False
+
+
+def kpts_lower_right_glitch(
+    kpts: np.ndarray, jpeg_w: int, jpeg_h: int, *, min_joints: int = 3
+) -> bool:
+    """Síntoma clásico: letterbox tratado como vídeo nativo."""
+    pts = []
+    for j in range(min(8, kpts.shape[0])):
+        if np.isfinite(kpts[j, :2]).all():
+            pts.append((float(kpts[j, 0]), float(kpts[j, 1])))
+    if len(pts) < min_joints:
+        return False
+    mx = sum(p[0] for p in pts) / len(pts)
+    my = sum(p[1] for p in pts) / len(pts)
+    return mx > 0.68 * jpeg_w and my > 0.68 * jpeg_h
+
+
+def count_finite_kpts(kpts: np.ndarray) -> int:
+    return sum(
+        1
+        for j in range(min(8, kpts.shape[0]))
+        if np.isfinite(kpts[j, :2]).all()
+    )
 
 
 def manifest_jpeg_size(entry: dict[str, Any]) -> tuple[int | None, int | None]:
@@ -155,6 +216,7 @@ def pose_projection_debug_line(
     source_index: int,
     jpeg_video_i: int | None = None,
     pose_global_i: int | None = None,
+    projection: str = "",
 ) -> str:
     mw, mh = manifest_jpeg_size(entry)
     size_warn = ""
@@ -177,8 +239,9 @@ def pose_projection_debug_line(
         sync = f" clip_f{jpeg_video_i}"
         if pose_global_i is not None and jpeg_video_i != pose_global_i:
             sync += f"≠seq{pose_global_i}"
+    proj = f" proj={projection}" if projection else ""
     return (
-        f"pose:{pose_space}{fixed} src={pose_source}/{coord_mode} "
+        f"pose:{pose_space}{fixed} src={pose_source}/{coord_mode}{proj} "
         f"si={source_index} ord={entry.get('order')}{sync} "
         f"decode={jpeg_w}×{jpeg_h}{size_warn} nj={nj} LS_px={sh_px}"
     )

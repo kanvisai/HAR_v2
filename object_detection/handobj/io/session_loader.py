@@ -39,9 +39,12 @@ def _chunk_storage_name(chunk_dir: Path) -> str:
 from handobj.io.pose_coords import (  # noqa: E402
     SPACE_LEGACY,
     SPACE_VIDEO,
+    count_finite_kpts,
+    jpeg_uses_native_video_pixels,
+    kpts_lower_right_glitch,
     pose_projection_debug_line,
     pose_row_to_kpts,
-    pose_space_from_meta,
+    pose_space_from_meta_detailed,
 )
 
 LS, RS, LE, RE, LW, RW, LH, RH = range(8)
@@ -427,7 +430,7 @@ def load_session(
         dense = _chunk_dense(chunk_meta, fm_root if isinstance(fm_root, dict) else None)
         fm_dict = fm_root if isinstance(fm_root, dict) else None
         storage_name = _chunk_storage_name(chunk_dir)
-        pose_space = pose_space_from_meta(
+        pose_space, pose_space_explicit = pose_space_from_meta_detailed(
             chunk_meta, fm_dict, chunk_dir_name=storage_name
         )
         video_fps = float((fm_root or {}).get("video_fps") or 12.0)
@@ -462,13 +465,11 @@ def load_session(
             pose_gi = pose_global_sequence_id(chunk_meta, si)
             # C1 / filtro: cada JPEG del manifest ↔ poses_full[source_index] (sin playback/merged).
             pose_source = "chunk_npy"
-            video_space = bool(
-                pose_space == SPACE_VIDEO
-                or dense
-                or chunk_meta.get("materialized_from_dense")
-                or chunk_meta.get("frames_uploaded_from_clip_dense")
+            video_space = jpeg_uses_native_video_pixels(
+                pose_space, chunk_meta, fm_dict
             )
-            coord_mode = "video" if video_space else "letterbox"
+            projection = "video" if video_space else "letterbox"
+            coord_mode = projection
             proj_row = poses[si]
             conf_row = None
             if chunk_conf is not None and 0 <= si < len(chunk_conf):
@@ -484,6 +485,26 @@ def load_session(
                 imgsz=imgsz,
                 conf_row=conf_row,
             )
+            if (
+                video_space
+                and not pose_space_explicit
+                and kpts_lower_right_glitch(kpts, w, h)
+            ):
+                kpts_lb = pose_row_to_kpts(
+                    proj_row,
+                    w,
+                    h,
+                    pose_space=pose_space,
+                    video_space=False,
+                    chunk_meta=chunk_meta,
+                    frames_meta_root=fm_dict,
+                    imgsz=imgsz,
+                    conf_row=conf_row,
+                )
+                if count_finite_kpts(kpts_lb) >= count_finite_kpts(kpts):
+                    kpts = kpts_lb
+                    projection = "letterbox"
+                    coord_mode = "letterbox"
             dbg = pose_projection_debug_line(
                 entry=entry,
                 pose_space=pose_space,
@@ -496,6 +517,7 @@ def load_session(
                 source_index=si,
                 jpeg_video_i=vi,
                 pose_global_i=pose_gi,
+                projection=projection,
             )
             if (
                 respect_valid_mask
