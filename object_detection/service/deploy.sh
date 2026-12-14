@@ -565,7 +565,7 @@ cmd_hoi_ping() {
 
 cmd_pose_diagnose() {
   if [[ $# -lt 1 ]]; then
-    echo "Uso: $(basename "$0") pose-diagnose <session_id> [--chunk chunk_001] [--frame 32]" >&2
+    echo "Uso: $(basename "$0") pose-diagnose <session_id> [--chunk chunk_001] [--frame N] [--docker]" >&2
     exit 2
   fi
   need_minio_env
@@ -573,10 +573,12 @@ cmd_pose_diagnose() {
   shift
   local chunk="chunk_001"
   local frame=32
+  local use_docker=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --chunk) chunk="$2"; shift 2 ;;
       --frame) frame="$2"; shift 2 ;;
+      --docker) use_docker=1; shift ;;
       *) echo "opción desconocida: $1" >&2; exit 2 ;;
     esac
   done
@@ -586,8 +588,8 @@ cmd_pose_diagnose() {
     python3 "$OD/tools/diagnose_chunk_pose.py" \
       --session "$session" --chunk "$chunk" --frame "$frame"
   }
-  if docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
-    echo "==> pose-diagnose vía docker exec $CONTAINER"
+  if [[ "$use_docker" -eq 1 ]] && docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "==> pose-diagnose vía docker exec $CONTAINER (código = imagen; hace falta restart --build)"
     docker exec \
       -e MINIO_ENDPOINT \
       -e MINIO_ACCESS_KEY \
@@ -600,7 +602,7 @@ cmd_pose_diagnose() {
       --session "$session" --chunk "$chunk" --frame "$frame"
     return
   fi
-  echo "==> pose-diagnose en host (contenedor parado)"
+  echo "==> pose-diagnose en host (git pull aquí; usa --docker solo si no tienes grpcio/minio en host)"
   run_pose_diagnose
 }
 

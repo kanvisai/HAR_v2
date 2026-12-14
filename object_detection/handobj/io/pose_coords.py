@@ -193,6 +193,51 @@ def manifest_jpeg_size(entry: dict[str, Any]) -> tuple[int | None, int | None]:
         return None, None
 
 
+def pose_row_finite_count(row: np.ndarray) -> int:
+    n = 0
+    for j in range(min(8, len(row))):
+        p = row[j]
+        if getattr(p, "ndim", 0) == 0:
+            continue
+        if np.isfinite(np.asarray(p, dtype=np.float64)[:2]).all():
+            n += 1
+    return n
+
+
+def choose_manifest_pose_index(
+    entry: dict[str, Any],
+    poses: np.ndarray,
+    *,
+    allow_order_fallback: bool,
+) -> tuple[int, int, str]:
+    """
+    Devuelve (índice_a_usar, source_index_manifest, nota).
+
+    Si ``source_index`` es inválido (pocos KP) y ``order`` ≠ si, opcionalmente usar ``order``.
+    Caso visto en republicados C1: frame_016.jpg, order=16, si=32, poses[32]=NaN.
+    """
+    si = int(
+        entry.get(
+            "source_index",
+            entry.get("poses_full_row_index", entry.get("order", 0)),
+        )
+    )
+    si = int(np.clip(si, 0, len(poses) - 1))
+    order = int(entry.get("order", si))
+    order = int(np.clip(order, 0, len(poses) - 1))
+    use = si
+    note = "source_index"
+    if (
+        allow_order_fallback
+        and order != si
+        and pose_row_finite_count(poses[si]) < 2
+        and pose_row_finite_count(poses[order]) >= 2
+    ):
+        use = order
+        note = f"order_fallback(si={si}_empty)"
+    return use, si, note
+
+
 def pose_row_valid(row: np.ndarray, min_joints: int = 2) -> bool:
     n = 0
     for j in range(min(8, len(row))):
@@ -350,6 +395,8 @@ def pose_projection_debug_line(
     projection: str = "",
     shoulder_norm: tuple[float | None, float | None] | None = None,
     c1_data_suspect: bool = False,
+    image_file: str = "",
+    pose_row_note: str = "",
 ) -> str:
     mw, mh = manifest_jpeg_size(entry)
     size_warn = ""
@@ -379,8 +426,10 @@ def pose_projection_debug_line(
     if shoulder_norm and shoulder_norm[0] is not None:
         sn = f" LS_norm=({shoulder_norm[0]:.3f},{shoulder_norm[1]:.3f})"
     warn = " C1_DATA_SUSPECT" if c1_data_suspect else ""
+    img = f" {image_file}" if image_file else ""
+    pnote = f" [{pose_row_note}]" if pose_row_note else ""
     return (
-        f"pose:{pose_space}{fixed} src={pose_source}/{coord_mode}{proj}{sn}{warn} "
+        f"pose:{pose_space}{fixed}{img}{pnote} src={pose_source}/{coord_mode}{proj}{sn}{warn} "
         f"si={source_index} ord={entry.get('order')}{sync} "
         f"decode={jpeg_w}×{jpeg_h}{size_warn} nj={nj} LS_px={sh_px}"
     )

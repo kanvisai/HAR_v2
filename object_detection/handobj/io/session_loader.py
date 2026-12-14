@@ -29,6 +29,7 @@ from handobj.io.chunk_resolve import (  # noqa: E402
     read_materialized_source_marker,
 )
 from handobj.io.pose_coords import (  # noqa: E402
+    choose_manifest_pose_index,
     c1_norm_suspect_wrong_space,
     c1_shoulder_norm,
     manifest_pose_row_to_kpts,
@@ -382,6 +383,7 @@ def load_session(
     video_sample_fps: float | None = 6.0,
     strip_pose_low_conf: bool = True,
     respect_valid_mask: bool = True,
+    pose_order_fallback_if_si_empty: bool = False,
 ) -> SessionClip:
     session_dir = session_dir.expanduser().resolve()
     session_id = session_dir.name
@@ -452,21 +454,26 @@ def load_session(
             if bgr is None:
                 continue
             h, w = bgr.shape[:2]
-            si = int(
+            manifest_si = int(
                 entry.get(
                     "source_index",
                     entry.get("poses_full_row_index", entry.get("order", 0)),
                 )
             )
-            si = int(np.clip(si, 0, len(poses) - 1))
+            manifest_si = int(np.clip(manifest_si, 0, len(poses) - 1))
+            pi, manifest_si, row_note = choose_manifest_pose_index(
+                entry,
+                poses,
+                allow_order_fallback=pose_order_fallback_if_si_empty,
+            )
             vi = jpeg_video_frame_index(chunk_meta, entry, video_fps=video_fps)
-            pose_gi = pose_global_sequence_id(chunk_meta, si)
+            pose_gi = pose_global_sequence_id(chunk_meta, manifest_si)
             conf_row = (
-                chunk_conf[si]
-                if chunk_conf is not None and 0 <= si < len(chunk_conf)
+                chunk_conf[pi]
+                if chunk_conf is not None and 0 <= pi < len(chunk_conf)
                 else None
             )
-            row_si = poses[si]
+            row_si = poses[pi]
             kpts, pose_source, projection = manifest_pose_row_to_kpts(
                 row_si,
                 w,
@@ -491,7 +498,7 @@ def load_session(
                 chunk_dir_name=storage_name,
                 pose_source=pose_source,
                 coord_mode=coord_mode,
-                source_index=si,
+                source_index=manifest_si,
                 jpeg_video_i=vi,
                 pose_global_i=pose_gi,
                 projection=projection,
@@ -501,13 +508,16 @@ def load_session(
                     if ls_dbg[0] is not None
                     else False
                 ),
+                image_file=str(fname or ""),
+                pose_row_note=f"row={pi} {row_note}",
             )
             if (
                 respect_valid_mask
                 and chunk_valid is not None
-                and 0 <= si < len(chunk_valid)
-                and not bool(chunk_valid[si])
+                and 0 <= manifest_si < len(chunk_valid)
+                and not bool(chunk_valid[manifest_si])
                 and pose_source == "chunk_npy"
+                and pi == manifest_si
             ):
                 kpts = np.full((8, 3), np.nan, dtype=np.float64)
             bbox = person_bbox_from_kpts(kpts, w, h)
@@ -527,7 +537,7 @@ def load_session(
                     image_path=jpg,
                     kpts=kpts,
                     person_bbox=bbox,
-                    pose_index=si,
+                    pose_index=pi,
                     order_in_chunk=int(entry.get("order", 0)),
                     video_frame_index=vi,
                     pose_debug=dbg,

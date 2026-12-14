@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -244,8 +245,16 @@ def run_chunk(
     session_dir = chunk_dir.parent
     try:
         t0 = time.perf_counter()
+        order_fb = os.environ.get("THEFT_FILTER_POSE_ORDER_FALLBACK", "").strip() in (
+            "1",
+            "true",
+            "yes",
+        )
         alarm_clip = load_session(
-            session_dir, only_chunk=logical_chunk, video_sample_fps=None
+            session_dir,
+            only_chunk=logical_chunk,
+            video_sample_fps=None,
+            pose_order_fallback_if_si_empty=order_fb,
         )
         load_session_s = time.perf_counter() - t0
     except Exception as exc:

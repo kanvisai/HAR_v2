@@ -35,8 +35,11 @@ from handobj.io.chunk_resolve import (  # noqa: E402
     resolve_chunk_dir,
 )
 from handobj.io.pose_coords import (  # noqa: E402
+    choose_manifest_pose_index,
+    c1_shoulder_norm,
     kpts_lower_right_glitch,
     manifest_pose_row_to_kpts,
+    pose_row_finite_count,
     pose_space_from_meta_detailed,
 )
 from hybrid_arm_signals import pose_pixel_kpts  # noqa: E402
@@ -126,7 +129,16 @@ def diagnose_chunk_dir(chunk_dir: Path, *, frame: int = 0) -> int:
     print(f"pose_coordinate_space: {space!r}  meta_explicit={explicit}")
     print(f"meta pose_coordinate_space field: {meta.get('pose_coordinate_space')!r}")
     print(f"frames_source: {(fm_root or {}).get('frames_source')!r}")
-    print(f"left shoulder norm (poses_full[{si}]): {ls[:2]}")
+    order = int(entry.get("order", si))
+    order = int(np.clip(order, 0, len(poses) - 1))
+    lo = poses[order][0] if order < len(poses) else np.array([np.nan, np.nan])
+    print(f"left shoulder norm poses_full[{si}] (source_index): {ls[:2]}  finite_kp={pose_row_finite_count(poses[si])}")
+    print(f"left shoulder norm poses_full[{order}] (order):       {lo[:2]}  finite_kp={pose_row_finite_count(poses[order])}")
+    pi, _, row_note = choose_manifest_pose_index(
+        entry, poses, allow_order_fallback=True
+    )
+    if pi != si:
+        print(f">>> usaríamos poses_full[{pi}] ({row_note}) en visor con fallback activo")
     if np.isfinite(ls[:2]).all():
         px_c1 = float(ls[0]) * w
         py_c1 = float(ls[1]) * h
