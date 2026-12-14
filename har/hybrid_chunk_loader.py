@@ -19,6 +19,7 @@ from hybrid_arm_signals import (
     hand_near_body,
     torso_box,
     wrist_body_zone,
+    pose_pixel_kpts,
     wrist_inside_torso,
     wrist_visible,
 )
@@ -539,6 +540,11 @@ class HybridChunkSession:
                     {"left": "—", "right": "—"},
                     {"left": False, "right": False},
                 )
+                kpts = None
+                if cfg_htb.use_body_geom:
+                    kpts = pose_pixel_kpts(
+                        overlay, w, h, coord_mode=coord_mode, imgsz=imgsz
+                    )
                 for arm in ("left", "right"):
                     local_ax = float(axis_l[si] if arm == "left" else axis_r[si])
                     if not use_session:

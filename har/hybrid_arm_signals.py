@@ -263,6 +263,34 @@ def _pixel(
     return float(px), float(py)
 
 
+def pose_pixel_kpts(
+    pose: np.ndarray,
+    w: int,
+    h: int,
+    *,
+    coord_mode: str = "video",
+    imgsz: int = 640,
+) -> np.ndarray | None:
+    """Keypoints en píxeles de vídeo (mismo espacio que ``handobj.geometry.body_contact``)."""
+    pose = np.asarray(pose, dtype=np.float64)
+    if pose.ndim < 2 or pose.shape[0] < 8:
+        return None
+    n_j = pose.shape[0]
+    out = np.full((n_j, 3), np.nan, dtype=np.float64)
+    for j in range(n_j):
+        p = _pixel(pose, j, w, h, coord_mode=coord_mode, imgsz=imgsz)
+        if p is None:
+            continue
+        out[j, 0], out[j, 1] = p
+        if pose.shape[1] > 2 and np.isfinite(pose[j, 2]):
+            out[j, 2] = float(pose[j, 2])
+        else:
+            out[j, 2] = 1.0
+    if not np.isfinite(out[:8, :2]).any():
+        return None
+    return out
+
+
 def torso_box(
     pose: np.ndarray,
     w: int,
