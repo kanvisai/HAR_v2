@@ -127,3 +127,33 @@ def apply_json_detail(body: dict[str, Any], detail: JsonDetail) -> dict[str, Any
             }
     out["json_detail"] = detail
     return out
+
+
+def viewer_json_digest(body: dict[str, Any] | None) -> dict[str, Any]:
+    """JSON legible en el visor Tk: sin lab_overlay ni campos voluminosos."""
+    if not body:
+        return {}
+    slim = apply_json_detail(body, "minimal")
+    slim.pop("lab_overlay", None)
+    keys = (
+        "schema_version",
+        "filter",
+        "chunk_id",
+        "verdict",
+        "reason",
+        "final",
+        "confidence",
+        "needs_next_chunk",
+        "next_chunk",
+        "event",
+        "alarm_window",
+        "hands",
+        "har_v3",
+        "pose_quality",
+        "timing",
+        "exit_code",
+        "error",
+        "limitations",
+        "json_detail",
+    )
+    return {k: slim[k] for k in keys if k in slim}

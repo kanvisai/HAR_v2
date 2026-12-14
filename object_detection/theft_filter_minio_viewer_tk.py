@@ -32,6 +32,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from handobj.io.session_loader import load_session  # noqa: E402
+from theft_filter.chunk_overlap import (  # noqa: E402
+    OverlapPair,
+    dedupe_adjacent_thefts,
+    format_dedupe_note,
+    format_overlap_pair,
+    session_overlap_pairs,
+)
+from theft_filter.json_output import viewer_json_digest  # noqa: E402
 from handobj.io.video_frames import VideoFrameReader  # noqa: E402
 from handobj.viz.lab_replay import _har_active, draw_lab_replay_frame  # noqa: E402
 from handobj.viz.overlay import OverlayDrawOptions  # noqa: E402
@@ -86,6 +94,7 @@ class ChunkResult:
     har_body: dict | None = None
     filter_body: dict | None = None
     error: str = ""
+    overlap_next: OverlapPair | None = None
 
 
 def _grpc_target(host: str, port: int) -> str:
@@ -99,6 +108,7 @@ def _run_har_filter(
     session_prefix: str,
     chunk_id: str,
     next_chunk_status: str,
+    next_chunk_id: str = "",
 ) -> ChunkResult:
     out = ChunkResult(chunk_id=chunk_id)
     try:
@@ -115,17 +125,18 @@ def _run_har_filter(
         if har.exit_code != 0:
             out.error = f"HAR exit {har.exit_code}"
             return out
-        flt = stub.RunTheftFilter(
-            pb.TheftFilterRequest(
-                bucket=bucket,
-                session_prefix=session_prefix,
-                chunk_id=chunk_id,
-                har_json=har.json,
-                next_chunk_status=next_chunk_status,
-                lab_overlay=True,
-            ),
-            timeout=600,
+        flt_req = pb.TheftFilterRequest(
+            bucket=bucket,
+            session_prefix=session_prefix,
+            chunk_id=chunk_id,
+            har_json=har.json,
+            next_chunk_status=next_chunk_status,
+            lab_overlay=True,
+            json_detail="minimal",
         )
+        if next_chunk_id:
+            flt_req.next_chunk_id = next_chunk_id
+        flt = stub.RunTheftFilter(flt_req, timeout=600)
         out.filter_exit = flt.exit_code
         body = json.loads(flt.json) if flt.json else {}
         out.filter_body = body
@@ -227,6 +238,8 @@ class TheftFilterMinioViewer:
         self._session_prefix = ""
         self._chunks: list[str] = []
         self._results: dict[str, ChunkResult] = {}
+        self._overlap_by_chunk: dict[str, OverlapPair] = {}
+        self._overlap_dedupe_lines: list[str] = []
         self._mat_root: Path | None = None
         self._clip_frames: dict[str, list] = {}
         self._clip_export_fps: dict[str, float] = {}
@@ -304,18 +317,23 @@ class TheftFilterMinioViewer:
         ).pack(fill=tk.X, pady=2)
         ttk.Button(
             pipe,
-            text="② Ejecutar HAR v3 + HOI — TODOS los chunks",
+            text="② HAR + HOI — TODOS (incl. lookahead solape → chunk N+1)",
             command=self.run_all,
         ).pack(fill=tk.X, pady=2)
         ttk.Button(
             pipe,
-            text="② Ejecutar HAR v3 + HOI — chunk seleccionado",
+            text="② HAR + HOI — chunk seleccionado",
             command=self.run_selected,
+        ).pack(fill=tk.X, pady=2)
+        ttk.Button(
+            pipe,
+            text="③ Calcular solapes (frames_meta MinIO, local)",
+            command=self.refresh_overlap_meta,
         ).pack(fill=tk.X, pady=2)
         ttk.Button(pipe, text="Detener filtro", command=self.stop_run).pack(fill=tk.X, pady=2)
 
         ttk.Label(left, text="Veredictos", font=("", 10, "bold")).pack(anchor="w")
-        cols = ("chunk", "verdict", "reason", "har", "wall_s")
+        cols = ("chunk", "verdict", "reason", "olap", "har", "wall_s")
         self._tree_cols = cols
         tree_wrap = ttk.Frame(left)
         tree_wrap.pack(fill=tk.X, pady=(2, 6))
@@ -323,16 +341,18 @@ class TheftFilterMinioViewer:
             tree_wrap, columns=cols, show="headings", height=7, selectmode="browse"
         )
         widths = {
-            "chunk": 88,
-            "verdict": 108,
-            "reason": 120,
-            "har": 44,
-            "wall_s": 48,
+            "chunk": 80,
+            "verdict": 100,
+            "reason": 108,
+            "olap": 52,
+            "har": 40,
+            "wall_s": 44,
         }
         headings = {
             "chunk": "chunk",
             "verdict": "verdict",
             "reason": "reason",
+            "olap": "solape",
             "har": "HAR",
             "wall_s": "wall_s",
         }
@@ -356,7 +376,18 @@ class TheftFilterMinioViewer:
         )
         self.summary_txt.pack(fill=tk.X, pady=(2, 6))
 
-        ttk.Label(left, text="JSON filtro").pack(anchor="w")
+        ttk.Label(left, text="Solape (meta local)").pack(anchor="w")
+        self.overlap_txt = tk.Text(
+            left,
+            height=4,
+            wrap=tk.WORD,
+            bg="#101218",
+            fg="#c5d4e8",
+            font=("DejaVu Sans", 9),
+        )
+        self.overlap_txt.pack(fill=tk.X, pady=(2, 6))
+
+        ttk.Label(left, text="JSON filtro (resumen)").pack(anchor="w")
         json_wrap = ttk.Frame(left)
         json_wrap.pack(fill=tk.BOTH, expand=True)
         self.json_txt = tk.Text(
@@ -459,13 +490,21 @@ class TheftFilterMinioViewer:
         for item in self.tree.get_children():
             self.tree.delete(item)
         for cid in chunks:
-            self.tree.insert("", tk.END, iid=cid, values=(cid, "", "", "", ""))
+            self.tree.insert("", tk.END, iid=cid, values=(cid, "", "", "", "", ""))
+        self._overlap_by_chunk.clear()
+        self._overlap_dedupe_lines.clear()
+        self.overlap_txt.delete("1.0", tk.END)
         self._set_status(
             f"{len(chunks)} chunks bajo {prefix}. "
-            "Siguiente: «Ejecutar HAR v3 + HOI — TODOS» (veredictos en la tabla)."
+            "② filtro (lookahead solape en servidor) · ③ solo meta solape."
         )
         self.json_txt.delete("1.0", tk.END)
         self.summary_txt.delete("1.0", tk.END)
+        threading.Thread(
+            target=self._fetch_overlap_meta_bg,
+            args=(bucket, prefix, chunks),
+            daemon=True,
+        ).start()
         if chunks:
             self.tree.selection_set(chunks[0])
             self._on_select()
@@ -509,7 +548,74 @@ class TheftFilterMinioViewer:
         idx = self._chunks.index(chunk_id)
         if idx >= len(self._chunks) - 1:
             return "session_ended"
-        return "auto"
+        return "ready"
+
+    def _next_chunk_id(self, chunk_id: str) -> str:
+        if chunk_id not in self._chunks:
+            return ""
+        idx = self._chunks.index(chunk_id)
+        if idx >= len(self._chunks) - 1:
+            return ""
+        return self._chunks[idx + 1]
+
+    def _fetch_overlap_meta_bg(self, bucket: str, prefix: str, chunks: list[str]) -> None:
+        try:
+            store = store_from_env()
+            pairs = session_overlap_pairs(
+                store, bucket=bucket, session_prefix=prefix, chunk_ids=chunks
+            )
+            by_chunk = {p.chunk_id: p for p in pairs}
+            lines = [format_overlap_pair(p) for p in pairs]
+            self._ui(lambda: self._apply_overlap_meta(by_chunk, lines))
+        except Exception as exc:
+            self._ui(lambda: self._set_status(f"Solape meta: {exc}"))
+
+    def _apply_overlap_meta(
+        self,
+        by_chunk: dict[str, OverlapPair],
+        lines: list[str],
+    ) -> None:
+        self._overlap_by_chunk = by_chunk
+        self.overlap_txt.delete("1.0", tk.END)
+        if not lines:
+            self.overlap_txt.insert(tk.END, "(sin frames_meta.json o un solo chunk)")
+        else:
+            self.overlap_txt.insert(tk.END, "\n".join(lines))
+        for cid in self._chunks:
+            olap = ""
+            p = by_chunk.get(cid)
+            if p is not None:
+                olap = f"{p.overlap_s}s"
+            vals = list(self.tree.item(cid, "values") or ())
+            while len(vals) < 6:
+                vals.append("")
+            vals[3] = olap
+            self.tree.item(cid, values=tuple(vals))
+        self._refresh_overlap_dedupe_text()
+
+    def refresh_overlap_meta(self) -> None:
+        if not self._chunks or not self._session_prefix:
+            messagebox.showwarning("Solape", "Primero lista los chunks (①).")
+            return
+        self._set_status("Descargando frames_meta para solapes…")
+        threading.Thread(
+            target=self._fetch_overlap_meta_bg,
+            args=(self.var_bucket.get().strip(), self._session_prefix, self._chunks),
+            daemon=True,
+        ).start()
+
+    def _refresh_overlap_dedupe_text(self) -> None:
+        if not self._overlap_by_chunk or not self._results:
+            return
+        pairs = [self._overlap_by_chunk[c] for c in self._chunks if c in self._overlap_by_chunk]
+        notes = dedupe_adjacent_thefts(self._results, pairs)
+        self._overlap_dedupe_lines = [format_dedupe_note(n) for n in notes]
+        block = "\n".join(self._overlap_dedupe_lines)
+        self.overlap_txt.delete("1.0", tk.END)
+        meta_lines = [format_overlap_pair(p) for p in pairs]
+        self.overlap_txt.insert(tk.END, "\n".join(meta_lines))
+        if block:
+            self.overlap_txt.insert(tk.END, "\n\n--- Dedup C3 (pares) ---\n" + block)
 
     def _run_chunks(self, chunk_ids: list[str]) -> None:
         try:
@@ -523,6 +629,14 @@ class TheftFilterMinioViewer:
         if not prefix:
             self._ui(lambda: messagebox.showwarning("Sesión", "Prefijo vacío; lista de nuevo."))
             return
+        try:
+            store = store_from_env()
+            pairs = session_overlap_pairs(
+                store, bucket=bucket, session_prefix=prefix, chunk_ids=self._chunks
+            )
+            self._overlap_by_chunk = {p.chunk_id: p for p in pairs}
+        except Exception:
+            pass
         for cid in chunk_ids:
             if self._stop.is_set():
                 break
@@ -531,15 +645,19 @@ class TheftFilterMinioViewer:
                     f"Filtro gRPC {c}: servidor descarga chunk + HAR v3 + HOI-DETR (GPU)…"
                 )
             )
+            nxt = self._next_chunk_id(cid)
             res = _run_har_filter(
                 stub,
                 bucket=bucket,
                 session_prefix=prefix,
                 chunk_id=cid,
                 next_chunk_status=self._next_status(cid),
+                next_chunk_id=nxt,
             )
+            res.overlap_next = self._overlap_by_chunk.get(cid)
             self._results[cid] = res
             self._ui(lambda r=res: self._update_row(r))
+        self._ui(lambda: self._refresh_overlap_dedupe_text())
         self._ui(
             lambda: self._set_status(
                 "Listo." if not self._stop.is_set() else "Detenido."
@@ -547,13 +665,19 @@ class TheftFilterMinioViewer:
         )
 
     def _update_row(self, res: ChunkResult) -> None:
-        reason = (res.reason or res.error or "—")[:48]
+        reason = (res.reason or res.error or "—")[:42]
+        olap = ""
+        if res.overlap_next is not None:
+            olap = f"{res.overlap_next.overlap_s}s"
+        elif self._overlap_by_chunk.get(res.chunk_id):
+            olap = f"{self._overlap_by_chunk[res.chunk_id].overlap_s}s"
         self.tree.item(
             res.chunk_id,
             values=(
                 res.chunk_id,
                 res.verdict or "—",
                 reason,
+                olap,
                 _har_tree_cell(res),
                 res.wall_s if res.wall_s is not None else "",
             ),
@@ -605,16 +729,35 @@ class TheftFilterMinioViewer:
         har_tag = "har_yes" if res.har_approach else ("har_no" if res.har_approach is False else "har_unk")
         self.summary_txt.insert(tk.END, har_block + "\n\n", har_tag)
         self.summary_txt.insert(tk.END, _hands_summary(res.filter_body))
+        if res.overlap_next is not None:
+            self.summary_txt.insert(
+                tk.END,
+                "\n\nSolape→siguiente: " + format_overlap_pair(res.overlap_next),
+            )
+        nc = (res.filter_body or {}).get("next_chunk") or {}
+        if isinstance(nc, dict) and nc.get("status"):
+            self.summary_txt.insert(
+                tk.END,
+                f"\nFiltro lookahead: next_chunk.status={nc.get('status')!s}",
+            )
+        digest = viewer_json_digest(res.filter_body)
         self.json_txt.delete("1.0", tk.END)
-        if res.filter_body:
+        if digest:
             self.json_txt.insert(
                 tk.END,
-                json.dumps(res.filter_body, ensure_ascii=False, indent=2),
+                json.dumps(digest, ensure_ascii=False, indent=2),
             )
         elif res.har_body:
             self.json_txt.insert(
                 tk.END,
-                json.dumps({"har_only": res.har_body, "error": res.error}, indent=2),
+                json.dumps(
+                    {
+                        "har_only": viewer_json_digest({"har_v3": res.har_body}),
+                        "error": res.error,
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                ),
             )
 
     def _stop_video_play(self) -> None:
