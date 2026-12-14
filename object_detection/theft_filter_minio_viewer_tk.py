@@ -37,6 +37,10 @@ from theft_filter.chunk_overlap import (  # noqa: E402
     dedupe_adjacent_thefts,
     format_dedupe_note,
     format_overlap_pair,
+    overlap_row_id,
+    overlap_summary_json,
+    overlap_tree_columns,
+    parse_overlap_row_id,
     session_overlap_pairs,
 )
 from theft_filter.json_output import viewer_json_digest  # noqa: E402
@@ -239,6 +243,7 @@ class TheftFilterMinioViewer:
         self._chunks: list[str] = []
         self._results: dict[str, ChunkResult] = {}
         self._overlap_by_chunk: dict[str, OverlapPair] = {}
+        self._overlap_pairs: list[OverlapPair] = []
         self._overlap_dedupe_lines: list[str] = []
         self._mat_root: Path | None = None
         self._clip_frames: dict[str, list] = {}
@@ -338,8 +343,9 @@ class TheftFilterMinioViewer:
         tree_wrap = ttk.Frame(left)
         tree_wrap.pack(fill=tk.X, pady=(2, 6))
         self.tree = ttk.Treeview(
-            tree_wrap, columns=cols, show="headings", height=7, selectmode="browse"
+            tree_wrap, columns=cols, show="headings", height=11, selectmode="browse"
         )
+        self.tree.tag_configure("overlap", foreground="#ffb347")
         widths = {
             "chunk": 80,
             "verdict": 100,
@@ -349,7 +355,7 @@ class TheftFilterMinioViewer:
             "wall_s": 44,
         }
         headings = {
-            "chunk": "chunk",
+            "chunk": "fila",
             "verdict": "verdict",
             "reason": "reason",
             "olap": "solape",
@@ -489,10 +495,10 @@ class TheftFilterMinioViewer:
         self._video_index = 0
         for item in self.tree.get_children():
             self.tree.delete(item)
-        for cid in chunks:
-            self.tree.insert("", tk.END, iid=cid, values=(cid, "", "", "", "", ""))
         self._overlap_by_chunk.clear()
+        self._overlap_pairs.clear()
         self._overlap_dedupe_lines.clear()
+        self._rebuild_verdict_tree()
         self.overlap_txt.delete("1.0", tk.END)
         self._set_status(
             f"{len(chunks)} chunks bajo {prefix}. "
@@ -533,13 +539,24 @@ class TheftFilterMinioViewer:
     def run_selected(self) -> None:
         sel = self.tree.selection()
         if not sel:
-            messagebox.showwarning("Selección", "Elige un chunk en la tabla.")
+            messagebox.showwarning("Selección", "Elige un chunk o solape en la tabla.")
             return
         if self._worker and self._worker.is_alive():
             messagebox.showinfo("En curso", "Ya hay un proceso en ejecución.")
             return
+        iid = sel[0]
+        parsed = parse_overlap_row_id(iid)
+        if parsed:
+            chunk_ids = list(parsed)
+        elif iid in self._chunks:
+            chunk_ids = [iid]
+        else:
+            messagebox.showwarning("Selección", "Fila no reconocida.")
+            return
         self._stop.clear()
-        self._worker = threading.Thread(target=self._run_chunks, args=([sel[0]],), daemon=True)
+        self._worker = threading.Thread(
+            target=self._run_chunks, args=(chunk_ids,), daemon=True
+        )
         self._worker.start()
 
     def _next_status(self, chunk_id: str) -> str:
@@ -566,32 +583,72 @@ class TheftFilterMinioViewer:
             )
             by_chunk = {p.chunk_id: p for p in pairs}
             lines = [format_overlap_pair(p) for p in pairs]
-            self._ui(lambda: self._apply_overlap_meta(by_chunk, lines))
+            self._ui(lambda: self._apply_overlap_meta(by_chunk, pairs, lines))
         except Exception as exc:
             self._ui(lambda: self._set_status(f"Solape meta: {exc}"))
 
     def _apply_overlap_meta(
         self,
         by_chunk: dict[str, OverlapPair],
+        pairs: list[OverlapPair],
         lines: list[str],
     ) -> None:
         self._overlap_by_chunk = by_chunk
+        self._overlap_pairs = pairs
         self.overlap_txt.delete("1.0", tk.END)
         if not lines:
             self.overlap_txt.insert(tk.END, "(sin frames_meta.json o un solo chunk)")
         else:
             self.overlap_txt.insert(tk.END, "\n".join(lines))
-        for cid in self._chunks:
-            olap = ""
-            p = by_chunk.get(cid)
-            if p is not None:
-                olap = f"{p.overlap_s}s"
-            vals = list(self.tree.item(cid, "values") or ())
-            while len(vals) < 6:
-                vals.append("")
-            vals[3] = olap
-            self.tree.item(cid, values=tuple(vals))
+        self._rebuild_verdict_tree()
         self._refresh_overlap_dedupe_text()
+
+    def _chunk_tree_values(self, cid: str) -> tuple[str, ...]:
+        res = self._results.get(cid)
+        olap = ""
+        p = self._overlap_by_chunk.get(cid)
+        if p is not None:
+            olap = f"{p.overlap_s}s"
+        if res is None:
+            return (cid, "", "", olap, "", "")
+        reason = (res.reason or res.error or "—")[:42]
+        return (
+            cid,
+            res.verdict or "—",
+            reason,
+            olap,
+            _har_tree_cell(res),
+            res.wall_s if res.wall_s is not None else "",
+        )
+
+    def _rebuild_verdict_tree(self) -> None:
+        sel = self.tree.selection()
+        sel_keep = sel[0] if sel else ""
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        for cid in self._chunks:
+            self.tree.insert("", tk.END, iid=cid, values=self._chunk_tree_values(cid))
+            pair = self._overlap_by_chunk.get(cid)
+            if pair is None:
+                continue
+            oid = overlap_row_id(pair)
+            cols = overlap_tree_columns(pair, self._results)
+            self.tree.insert("", tk.END, iid=oid, values=cols, tags=("overlap",))
+        if sel_keep and self.tree.exists(sel_keep):
+            self.tree.selection_set(sel_keep)
+        elif self._chunks:
+            self.tree.selection_set(self._chunks[0])
+
+    def _refresh_overlap_tree_rows(self) -> None:
+        for pair in self._overlap_pairs:
+            oid = overlap_row_id(pair)
+            if not self.tree.exists(oid):
+                continue
+            cols = overlap_tree_columns(pair, self._results)
+            self.tree.item(oid, values=cols)
+        for cid in self._chunks:
+            if self.tree.exists(cid):
+                self.tree.item(cid, values=self._chunk_tree_values(cid))
 
     def refresh_overlap_meta(self) -> None:
         if not self._chunks or not self._session_prefix:
@@ -616,6 +673,7 @@ class TheftFilterMinioViewer:
         self.overlap_txt.insert(tk.END, "\n".join(meta_lines))
         if block:
             self.overlap_txt.insert(tk.END, "\n\n--- Dedup C3 (pares) ---\n" + block)
+        self._refresh_overlap_tree_rows()
 
     def _run_chunks(self, chunk_ids: list[str]) -> None:
         try:
@@ -635,6 +693,8 @@ class TheftFilterMinioViewer:
                 store, bucket=bucket, session_prefix=prefix, chunk_ids=self._chunks
             )
             self._overlap_by_chunk = {p.chunk_id: p for p in pairs}
+            self._overlap_pairs = pairs
+            self._ui(lambda: self._rebuild_verdict_tree())
         except Exception:
             pass
         for cid in chunk_ids:
@@ -665,32 +725,42 @@ class TheftFilterMinioViewer:
         )
 
     def _update_row(self, res: ChunkResult) -> None:
-        reason = (res.reason or res.error or "—")[:42]
-        olap = ""
-        if res.overlap_next is not None:
-            olap = f"{res.overlap_next.overlap_s}s"
-        elif self._overlap_by_chunk.get(res.chunk_id):
-            olap = f"{self._overlap_by_chunk[res.chunk_id].overlap_s}s"
-        self.tree.item(
-            res.chunk_id,
-            values=(
-                res.chunk_id,
-                res.verdict or "—",
-                reason,
-                olap,
-                _har_tree_cell(res),
-                res.wall_s if res.wall_s is not None else "",
-            ),
-        )
+        if self.tree.exists(res.chunk_id):
+            self.tree.item(res.chunk_id, values=self._chunk_tree_values(res.chunk_id))
+        self._refresh_overlap_tree_rows()
         self.tree.selection_set(res.chunk_id)
         self._show_result(res)
         self._request_video_load(res.chunk_id, auto_show=True)
+
+    def _pair_for_iid(self, iid: str) -> OverlapPair | None:
+        parsed = parse_overlap_row_id(iid)
+        if not parsed:
+            return None
+        a, b = parsed
+        for p in self._overlap_pairs:
+            if p.chunk_id == a and p.next_chunk_id == b:
+                return p
+        return self._overlap_by_chunk.get(a)
 
     def _on_select(self, _event=None) -> None:
         sel = self.tree.selection()
         if not sel:
             return
-        cid = sel[0]
+        iid = sel[0]
+        pair = self._pair_for_iid(iid)
+        if pair is not None:
+            self._show_overlap_result(pair)
+            self._video_chunk = ""
+            self.video_pos_var.set(
+                f"Solape {pair.chunk_id}↔{pair.next_chunk_id} · "
+                f"carga vídeo en {pair.chunk_id} o {pair.next_chunk_id}"
+            )
+            self.video_label.configure(
+                image="",
+                text="Fila solape: selecciona un chunk del par para ver vídeo.",
+            )
+            return
+        cid = iid
         res = self._results.get(cid)
         if res:
             self._show_result(res)
@@ -706,10 +776,38 @@ class TheftFilterMinioViewer:
             self.video_pos_var.set(f"{cid} · {hint}")
             self.video_label.configure(image="", text=hint)
 
+    def _show_overlap_result(self, pair: OverlapPair) -> None:
+        self.summary_txt.delete("1.0", tk.END)
+        self.summary_txt.tag_configure("har_unk", foreground="#6eb5ff")
+        self.summary_txt.insert(tk.END, "Solape entre chunks\n", "har_unk")
+        self.summary_txt.insert(tk.END, format_overlap_pair(pair) + "\n\n")
+        notes = dedupe_adjacent_thefts(self._results, [pair])
+        if notes:
+            self.summary_txt.insert(tk.END, format_dedupe_note(notes[0]) + "\n\n")
+        for label, cid in (("Chunk A", pair.chunk_id), ("Chunk B", pair.next_chunk_id)):
+            res = self._results.get(cid)
+            if not res:
+                self.summary_txt.insert(tk.END, f"{label} ({cid}): sin filtro\n")
+                continue
+            self.summary_txt.insert(
+                tk.END,
+                f"{label} ({cid}): {res.verdict or '—'} — {res.reason or ''}\n",
+            )
+        digest = overlap_summary_json(pair, self._results)
+        self.json_txt.delete("1.0", tk.END)
+        self.json_txt.insert(
+            tk.END,
+            json.dumps(digest, ensure_ascii=False, indent=2),
+        )
+
     def _load_video_selection(self) -> None:
         sel = self.tree.selection()
         if not sel:
             messagebox.showwarning("Vídeo", "Selecciona un chunk en la tabla.")
+            return
+        parsed = parse_overlap_row_id(sel[0])
+        if parsed:
+            self._request_video_load(parsed[0], auto_show=True)
             return
         if not self._has_lab_overlay(sel[0]):
             messagebox.showinfo(

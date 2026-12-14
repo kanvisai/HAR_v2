@@ -240,3 +240,104 @@ def format_dedupe_note(n: OverlapDedupeNote) -> str:
     return (
         f"{n.chunk_a}/{n.chunk_b}: {n.verdict_a} | {n.verdict_b}{flag} — {n.note}"
     )
+
+
+def overlap_row_id(pair: OverlapPair) -> str:
+    return f"olap:{pair.chunk_id}:{pair.next_chunk_id}"
+
+
+def parse_overlap_row_id(iid: str) -> tuple[str, str] | None:
+    if not iid.startswith("olap:"):
+        return None
+    parts = iid.split(":", 2)
+    if len(parts) != 3:
+        return None
+    return parts[1], parts[2]
+
+
+def _event_in_overlap(
+    body: dict[str, Any] | None, pair: OverlapPair
+) -> bool:
+    if body is None or pair.overlap_t_start is None or pair.overlap_t_end is None:
+        return False
+    rel = _release_time_s(body)
+    if rel is None:
+        return False
+    return pair.overlap_t_start - 1e-6 <= rel <= pair.overlap_t_end + 1e-6
+
+
+def overlap_tree_columns(
+    pair: OverlapPair,
+    results: dict[str, Any],
+) -> tuple[str, str, str, str, str, str]:
+    """
+    Fila del Treeview: (id, verdict, reason, olap, har, wall_s).
+    Agrega veredictos de los dos chunks en la ventana de solape.
+    """
+    ra = results.get(pair.chunk_id)
+    rb = results.get(pair.next_chunk_id)
+    va = _chunk_result_verdict(ra) or "—"
+    vb = _chunk_result_verdict(rb) or "—"
+    ba = _chunk_result_body(ra)
+    bb = _chunk_result_body(rb)
+    notes = dedupe_adjacent_thefts(results, [pair])
+    note = notes[0] if notes else None
+
+    label = f"⇄{pair.chunk_id[-3:]}|{pair.next_chunk_id[-3:]}"
+    olap = f"{pair.overlap_s}s"
+    wall = ""
+
+    theft_a = va == "tentative_theft"
+    theft_b = vb == "tentative_theft"
+    in_ov = _event_in_overlap(ba, pair) or _event_in_overlap(bb, pair)
+
+    if theft_a and theft_b:
+        verdict = "robo×2_dedup" if (note and note.same_physical_event) else "robo×2"
+        reason = (note.note if note else "dos tentative_theft")[:42]
+    elif theft_a or theft_b:
+        verdict = "robo×1"
+        who = pair.chunk_id if theft_a else pair.next_chunk_id
+        reason = f"robó {who[-7:]}"[:42]
+    elif in_ov:
+        verdict = "evento_en_solape"
+        reason = "release_time cae en ventana solape"[:42]
+    elif va != "—" or vb != "—":
+        verdict = "sin_robo"
+        reason = f"{va[:12]} | {vb[:12]}"[:42]
+    else:
+        verdict = "—"
+        reason = f"{pair.shared_jpeg_count} jpeg dup" if pair.shared_jpeg_count else "sin filtro aún"
+
+    har = "!"
+    if not (theft_a or theft_b or in_ov):
+        har = "—"
+
+    return label, verdict, reason, olap, har, wall
+
+
+def overlap_summary_json(
+    pair: OverlapPair,
+    results: dict[str, Any],
+) -> dict[str, Any]:
+    """JSON corto para el panel al seleccionar una fila de solape."""
+    from theft_filter.json_output import viewer_json_digest
+
+    ra = results.get(pair.chunk_id)
+    rb = results.get(pair.next_chunk_id)
+    notes = dedupe_adjacent_thefts(results, [pair])
+    note = notes[0] if notes else None
+    return {
+        "tipo": "solape_chunks",
+        "chunk_a": pair.chunk_id,
+        "chunk_b": pair.next_chunk_id,
+        "overlap_s": pair.overlap_s,
+        "shared_jpeg_count": pair.shared_jpeg_count,
+        "overlap_t_start": pair.overlap_t_start,
+        "overlap_t_end": pair.overlap_t_end,
+        "chunk_a_filter": viewer_json_digest(_chunk_result_body(ra)),
+        "chunk_b_filter": viewer_json_digest(_chunk_result_body(rb)),
+        "dedupe": {
+            "same_physical_event": note.same_physical_event if note else None,
+            "note": note.note if note else "",
+        },
+    }
