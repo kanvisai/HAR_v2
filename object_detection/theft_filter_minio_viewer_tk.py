@@ -283,14 +283,17 @@ class TheftFilterMinioViewer:
             value=os.environ.get("KANVIS_MINIO_BUCKET", "kanvis-chunks")
         )
         in_docker = Path("/.dockerenv").is_file()
-        default_port = (
-            "50051"
-            if in_docker
-            else os.environ.get(
-                "KANVIS_HARHOI_PORT",
-                os.environ.get("KANVIS_HAND_PORT", "55551"),
-            )
+        # Mismo contenedor kanvis-harhoi: 50051. Imagen viewer + --network host: KANVIS_HAND_PORT=55551.
+        env_port = (
+            os.environ.get("KANVIS_HAND_PORT")
+            or os.environ.get("KANVIS_HARHOI_PORT")
         )
+        if env_port:
+            default_port = str(env_port)
+        elif in_docker:
+            default_port = "50051"
+        else:
+            default_port = "55551"
         self.var_grpc_host = tk.StringVar(
             value=os.environ.get("KANVIS_HAND_HOST", "127.0.0.1")
         )
