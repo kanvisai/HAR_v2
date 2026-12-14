@@ -33,7 +33,7 @@ if str(ROOT) not in sys.path:
 
 from handobj.io.session_loader import load_session  # noqa: E402
 from handobj.io.video_frames import VideoFrameReader  # noqa: E402
-from handobj.viz.lab_replay import draw_lab_replay_frame  # noqa: E402
+from handobj.viz.lab_replay import _har_active, draw_lab_replay_frame  # noqa: E402
 from handobj.viz.overlay import OverlayDrawOptions  # noqa: E402
 from service import kanvis_hand_pb2 as pb  # noqa: E402
 from service import kanvis_hand_pb2_grpc as pb_grpc  # noqa: E402
@@ -147,6 +147,38 @@ def _run_har_filter(
     return out
 
 
+def _har_v3_summary(filter_body: dict | None, har_body: dict | None) -> str:
+    har = (filter_body or {}).get("har_v3") if filter_body else None
+    if not isinstance(har, dict):
+        har = {}
+    approach = har.get("body_approach")
+    events = list(har.get("approach_events") or [])
+    if not events and isinstance(har_body, dict):
+        raw = har_body.get("har_v3")
+        if isinstance(raw, list):
+            events = raw
+    lines: list[str] = []
+    if approach is True:
+        lines.append("HAR v3 · mano al cuerpo (hand-to-body): SÍ")
+    elif approach is False:
+        lines.append("HAR v3 · mano al cuerpo: no")
+    else:
+        lines.append("HAR v3 · mano al cuerpo: — (no evaluado)")
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        hand = ev.get("hand", "?")
+        t0 = ev.get("start_s", ev.get("from_s"))
+        t1 = ev.get("end_s", ev.get("to_s"))
+        where = ev.get("where", "body")
+        try:
+            seg = f"{float(t0):.2f}–{float(t1):.2f} s"
+        except (TypeError, ValueError):
+            seg = "?"
+        lines.append(f"  · {hand}: {seg} ({where})")
+    return "\n".join(lines)
+
+
 def _hands_summary(body: dict | None) -> str:
     if not body:
         return ""
@@ -157,6 +189,14 @@ def _hands_summary(body: dict | None) -> str:
             f"{side}: {h.get('outcome', '—')} ({h.get('reason', '')})"
         )
     return "\n".join(lines)
+
+
+def _har_tree_cell(res: ChunkResult) -> str:
+    if res.har_approach is True:
+        return "body"
+    if res.har_approach is False:
+        return "no"
+    return "—"
 
 
 class TheftFilterMinioViewer:
@@ -257,16 +297,29 @@ class TheftFilterMinioViewer:
         ttk.Button(pipe, text="Detener filtro", command=self.stop_run).pack(fill=tk.X, pady=2)
 
         ttk.Label(left, text="Veredictos", font=("", 10, "bold")).pack(anchor="w")
-        cols = ("chunk", "verdict", "reason", "wall_s")
+        cols = ("chunk", "verdict", "reason", "har", "wall_s")
         self._tree_cols = cols
         tree_wrap = ttk.Frame(left)
         tree_wrap.pack(fill=tk.X, pady=(2, 6))
         self.tree = ttk.Treeview(
             tree_wrap, columns=cols, show="headings", height=7, selectmode="browse"
         )
-        widths = {"chunk": 88, "verdict": 108, "reason": 140, "wall_s": 52}
+        widths = {
+            "chunk": 88,
+            "verdict": 108,
+            "reason": 120,
+            "har": 44,
+            "wall_s": 48,
+        }
+        headings = {
+            "chunk": "chunk",
+            "verdict": "verdict",
+            "reason": "reason",
+            "har": "HAR",
+            "wall_s": "wall_s",
+        }
         for c in cols:
-            self.tree.heading(c, text=c)
+            self.tree.heading(c, text=headings.get(c, c))
             self.tree.column(c, width=widths.get(c, 72), stretch=c == "reason")
         tree_scroll = ttk.Scrollbar(tree_wrap, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=tree_scroll.set)
@@ -274,10 +327,10 @@ class TheftFilterMinioViewer:
         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
-        ttk.Label(left, text="Resumen manos").pack(anchor="w")
+        ttk.Label(left, text="Resumen HAR + manos").pack(anchor="w")
         self.summary_txt = tk.Text(
             left,
-            height=3,
+            height=6,
             wrap=tk.WORD,
             bg="#12141a",
             fg="#e8eaed",
@@ -388,7 +441,7 @@ class TheftFilterMinioViewer:
         for item in self.tree.get_children():
             self.tree.delete(item)
         for cid in chunks:
-            self.tree.insert("", tk.END, iid=cid, values=(cid, "", "", ""))
+            self.tree.insert("", tk.END, iid=cid, values=(cid, "", "", "", ""))
         self._set_status(
             f"{len(chunks)} chunks bajo {prefix}. "
             "Siguiente: «Ejecutar HAR v3 + HOI — TODOS» (veredictos en la tabla)."
@@ -483,6 +536,7 @@ class TheftFilterMinioViewer:
                 res.chunk_id,
                 res.verdict or "—",
                 reason,
+                _har_tree_cell(res),
                 res.wall_s if res.wall_s is not None else "",
             ),
         )
@@ -526,6 +580,12 @@ class TheftFilterMinioViewer:
 
     def _show_result(self, res: ChunkResult) -> None:
         self.summary_txt.delete("1.0", tk.END)
+        self.summary_txt.tag_configure("har_yes", foreground="#7cfc7c")
+        self.summary_txt.tag_configure("har_no", foreground="#b0b0b0")
+        self.summary_txt.tag_configure("har_unk", foreground="#6eb5ff")
+        har_block = _har_v3_summary(res.filter_body, res.har_body)
+        har_tag = "har_yes" if res.har_approach else ("har_no" if res.har_approach is False else "har_unk")
+        self.summary_txt.insert(tk.END, har_block + "\n\n", har_tag)
         self.summary_txt.insert(tk.END, _hands_summary(res.filter_body))
         self.json_txt.delete("1.0", tk.END)
         if res.filter_body:
@@ -749,8 +809,17 @@ class TheftFilterMinioViewer:
         res = self._results.get(cid)
         v = (res.verdict if res else None) or "—"
         mode = "HOI+HAR" if self._has_lab_overlay(cid) else "solo pose"
+        har_bit = ""
+        if res and res.har_approach is True:
+            har_bit = " · HAR body"
+        elif res and res.har_approach is False:
+            har_bit = " · sin HAR body"
+        active_har = _har_active(ts, har_ev) if har_ev else []
+        if active_har:
+            parts = [f"{e.get('hand', '?')}→{e.get('where', 'body')}" for e in active_har]
+            har_bit += f" · {' '.join(parts)}"
         self.video_pos_var.set(
-            f"{cid} f{i + 1}/{len(frames)} t={ts}s · {v} · {mode}"
+            f"{cid} f{i + 1}/{len(frames)} t={ts}s · {v}{har_bit} · {mode}"
         )
 
     def _on_video_slider(self, value: str) -> None:

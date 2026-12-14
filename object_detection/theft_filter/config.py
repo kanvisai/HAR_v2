@@ -13,9 +13,10 @@ class FilterConfig:
     label_only_evidence: float = 0.75
     body_zone_unknown_counts_as_release: bool = False
 
-    hold_confirm_s: float = 1.0
-    # If >0: one HOI holding frame with mean_e >= this confirms hold (no 1s window). Piloto: 0.9.
-    single_frame_hold_min_score: float = 0.0
+    # ~2 frames @ 6 fps (piloto robos rápidos); diseño formal 1.0 s sigue disponible vía env.
+    hold_confirm_s: float = 0.34
+    # Si >0: un frame holding con mean_e >= umbral confirma hold (alternativa a ventana).
+    single_frame_hold_min_score: float = 0.5
     empty_confirm_s: float = 0.6667
     # Tras un hold confirmado: suma de frames E (aunque haya U de espaldas en medio) para cerrar transición.
     empty_confirm_after_hold_s: float = 0.6667
@@ -66,10 +67,21 @@ class FilterConfig:
 def filter_config_from_env(base: FilterConfig | None = None) -> FilterConfig:
     """Optional overrides for lab / piloto (env on gRPC container)."""
     cfg = base or FilterConfig()
-    raw = os.environ.get("THEFT_FILTER_SINGLE_FRAME_HOLD_MIN", "").strip()
-    if raw:
-        cfg.single_frame_hold_min_score = float(raw)
-    raw = os.environ.get("THEFT_FILTER_EMPTY_CONFIRM_AFTER_HOLD_S", "").strip()
-    if raw:
-        cfg.empty_confirm_after_hold_s = float(raw)
+
+    def _f(key: str) -> float | None:
+        raw = os.environ.get(key, "").strip()
+        return float(raw) if raw else None
+
+    v = _f("THEFT_FILTER_HOLD_CONFIRM_S")
+    if v is not None:
+        cfg.hold_confirm_s = v
+    v = _f("THEFT_FILTER_SINGLE_FRAME_HOLD_MIN")
+    if v is not None:
+        cfg.single_frame_hold_min_score = v
+    v = _f("THEFT_FILTER_EMPTY_CONFIRM_AFTER_HOLD_S")
+    if v is not None:
+        cfg.empty_confirm_after_hold_s = v
+    v = _f("THEFT_FILTER_MIN_CHUNK_DURATION_S")
+    if v is not None:
+        cfg.min_chunk_duration_s = v
     return cfg

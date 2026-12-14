@@ -198,6 +198,36 @@ def test_hold_then_back_turn_then_empty_aggregate():
     assert result["verdict"] == "tentative_theft", result
 
 
+def test_fast_grab_one_holding_frame_at_sixty_pct():
+    """Piloto: un frame HOI ~60% + vacío breve (robo rápido)."""
+    cfg = FilterConfig(empty_confirm_after_hold_s=0.34)
+    fps = 6.0
+    slot = 1.0 / fps
+    labels = "UUH" + "EEE" + "U" * 6  # chunk 2.0 s @ 6 fps
+    obs = []
+    for i, ch in enumerate(labels):
+        if ch == "H":
+            e = 0.60
+        elif ch == "E":
+            e = 0.88
+        else:
+            e = 0.0
+        obs.append(Obs(i * slot, slot, ch, e, ch == "E"))
+    result = decide(
+        left=_frames("U" * len(labels), fps),
+        right=obs,
+        t0=0.0,
+        t1=len(labels) / fps,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+        chunk_id="chunk_fast",
+    )
+    assert result["verdict"] == "tentative_theft", result
+    assert result["hands"]["right"]["outcome"] == "TRANSITION"
+
+
 def test_short_chunk_is_indeterminate():
     cfg = FilterConfig()
     labels = "HE"

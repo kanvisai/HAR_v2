@@ -865,7 +865,8 @@ def _result(
         "next_chunk": {"status": next_status},
         "limitations": lim,
         "parameters": {
-            "hold_confirm_s": 1.0,
+            "hold_confirm_s": 0.34,
+            "single_frame_hold_min_score": 0.5,
             "empty_confirm_s": 0.6667,
             "frame_min_evidence": 0.45,
             "threshold": 0.50,
