@@ -311,9 +311,9 @@ def run_chunk(
             if next_pose.get("status") == "no_person":
                 next_left, next_right = [], []
             else:
-                t0 = time.perf_counter()
+                t_hoi_next = time.perf_counter()
                 next_analysis = _analyze(next_clip, hoi_cfg)
-                next_hoi_analyze_s = time.perf_counter() - t0
+                next_hoi_analyze_s = time.perf_counter() - t_hoi_next
                 nl, nr = _obs_from_analysis(next_analysis, cfg, label_only=label_only)
                 next_left = [o for o in nl if o.t > t1 - margin and o.t < cap]
                 next_right = [o for o in nr if o.t > t1 - margin and o.t < cap]
