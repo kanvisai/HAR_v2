@@ -101,6 +101,42 @@ def count_finite_kpts(kpts: np.ndarray) -> int:
     )
 
 
+def hybrid_pose_kpts_with_fallback(
+    overlay: np.ndarray,
+    jpeg_w: int,
+    jpeg_h: int,
+    *,
+    coord_mode: str,
+    imgsz: int = 640,
+) -> tuple[np.ndarray, str]:
+    """
+    ``pose_pixel_kpts`` con reintento letterbox↔video si el modo pedido
+    apila la pose en la esquina (meta/chunk C1 incoherente).
+    """
+    from hybrid_arm_signals import pose_pixel_kpts
+
+    import numpy as np
+
+    def _proj(mode: str) -> np.ndarray | None:
+        return pose_pixel_kpts(
+            overlay, jpeg_w, jpeg_h, coord_mode=mode, imgsz=imgsz
+        )
+
+    kpts = _proj(coord_mode)
+    blank = np.full((8, 3), np.nan, dtype=np.float64)
+    if kpts is None:
+        kpts = blank
+    if not kpts_lower_right_glitch(kpts, jpeg_w, jpeg_h):
+        return kpts, coord_mode
+    alt = "letterbox" if coord_mode == "video" else "video"
+    kpts_alt = _proj(alt)
+    if kpts_alt is not None and not kpts_lower_right_glitch(kpts_alt, jpeg_w, jpeg_h):
+        return kpts_alt, alt
+    if kpts_alt is not None and count_finite_kpts(kpts_alt) > count_finite_kpts(kpts):
+        return kpts_alt, f"{alt}?glitch"
+    return kpts, coord_mode
+
+
 def manifest_jpeg_size(entry: dict[str, Any]) -> tuple[int | None, int | None]:
     w = entry.get("jpeg_width")
     h = entry.get("jpeg_height")

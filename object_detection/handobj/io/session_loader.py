@@ -18,7 +18,6 @@ for p in (_HAR, _FRAMES):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 from pocket_filter.io import load_poses_array  # noqa: E402
-from hybrid_arm_signals import pose_pixel_kpts  # noqa: E402
 from hybrid_chunk_loader import (  # noqa: E402
     _ClipVideoCache,
     jpeg_video_frame_index,
@@ -33,6 +32,7 @@ from handobj.io.chunk_resolve import (  # noqa: E402
 )
 from handobj.io.pose_coords import (  # noqa: E402
     SPACE_VIDEO,
+    hybrid_pose_kpts_with_fallback,
     pose_projection_debug_line,
     pose_row_to_kpts,
     pose_space_from_meta_detailed,
@@ -508,12 +508,10 @@ def load_session(
                     bgr=bgr,
                     clip_cache=clip_cache,
                 )
-                projection = f"hybrid_{coord_mode}"
-                kpts = pose_pixel_kpts(
+                kpts, coord_mode = hybrid_pose_kpts_with_fallback(
                     overlay, w, h, coord_mode=coord_mode, imgsz=imgsz
                 )
-                if kpts is None:
-                    kpts = np.full((8, 3), np.nan, dtype=np.float64)
+                projection = f"hybrid_{coord_mode}"
             dbg = pose_projection_debug_line(
                 entry=entry,
                 pose_space=pose_space,

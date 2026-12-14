@@ -30,4 +30,11 @@ def norm_to_pixel(
             int(round((px - pad_x) / max(scale, 1e-9))),
             int(round((py - pad_y) / max(scale, 1e-9))),
         )
+    # Algunos exports guardan píxeles nativos en poses_full (no 0–1).
+    if (
+        max(abs(x), abs(y)) > 1.5
+        and abs(x) <= frame_w * 1.05
+        and abs(y) <= frame_h * 1.05
+    ):
+        return int(round(x)), int(round(y))
     return int(round(x * frame_w)), int(round(y * frame_h))
