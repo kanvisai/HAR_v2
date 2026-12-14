@@ -602,8 +602,26 @@ cmd_pose_diagnose() {
       --session "$session" --chunk "$chunk" --frame "$frame"
     return
   fi
-  echo "==> pose-diagnose en host (git pull aquí; usa --docker solo si no tienes grpcio/minio en host)"
-  run_pose_diagnose
+  echo "==> pose-diagnose en host (git pull aquí; solo minio+cv2; usa --docker si falla)"
+  if run_pose_diagnose; then
+    return
+  fi
+  local rc=$?
+  if docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "==> pose-diagnose en host falló (rc=$rc); reintentando vía docker exec $CONTAINER" >&2
+    docker exec \
+      -e MINIO_ENDPOINT \
+      -e MINIO_ACCESS_KEY \
+      -e MINIO_SECRET_KEY \
+      -e "MINIO_SECURE=${MINIO_SECURE:-0}" \
+      -e KANVIS_MINIO_BUCKET \
+      -e KANVIS_SESSION_SEARCH_ROOT \
+      "$CONTAINER" \
+      python3 /opt/har_v2/object_detection/tools/diagnose_chunk_pose.py \
+      --session "$session" --chunk "$chunk" --frame "$frame"
+    return
+  fi
+  return "$rc"
 }
 
 cmd_minio_ls() {

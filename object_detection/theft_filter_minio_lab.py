@@ -12,7 +12,7 @@ import grpc
 from service import kanvis_hand_pb2 as pb
 from service import kanvis_hand_pb2_grpc as pb_grpc
 from service.materialize import rpc_session_ref
-from service.server import store_from_env
+from service.store_from_env import store_from_env
 from service.session_resolve import resolve_session_prefix
 
 _CHUNK_DIR = re.compile(r"^chunk_\d+$")

@@ -58,7 +58,7 @@ from handobj.viz.overlay import OverlayDrawOptions  # noqa: E402
 from service import kanvis_hand_pb2 as pb  # noqa: E402
 from service import kanvis_hand_pb2_grpc as pb_grpc  # noqa: E402
 from service.materialize import materialize_chunks, rpc_session_ref  # noqa: E402
-from service.server import store_from_env  # noqa: E402
+from service.store_from_env import store_from_env  # noqa: E402
 from service.session_resolve import resolve_session_prefix  # noqa: E402
 
 _CHUNK_DIR = re.compile(r"^chunk_\d+$")

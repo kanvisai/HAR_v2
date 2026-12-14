@@ -14,7 +14,7 @@ if str(OD) not in sys.path:
     sys.path.insert(0, str(OD))
 
 from service.materialize import rpc_session_ref
-from service.server import store_from_env
+from service.store_from_env import store_from_env
 from service.session_resolve import resolve_session_prefix, search_root
 
 _CHUNK_DIR = re.compile(r"^chunk_\d+$")

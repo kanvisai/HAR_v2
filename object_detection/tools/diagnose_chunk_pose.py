@@ -196,8 +196,8 @@ def materialize_from_minio(
     bucket: str | None = None,
 ) -> Path:
     from service.materialize import materialize_chunks, validate_chunk_id
-    from service.server import store_from_env
     from service.session_resolve import resolve_session_prefix
+    from service.store_from_env import store_from_env
 
     store = store_from_env()
     bucket = (bucket or os.environ.get("KANVIS_MINIO_BUCKET", "kanvis-chunks")).strip()
