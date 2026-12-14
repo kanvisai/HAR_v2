@@ -115,6 +115,11 @@ def _obs_from_analysis(analysis, cfg: FilterConfig, *, label_only: bool) -> tupl
                 idx = 4 if side == "left" else 5
                 if np.isfinite(kpts[idx, 2]):
                     vis = float(kpts[idx, 2])
+            body_geom = False
+            if kpts is not None and cfg.concealment_chain:
+                from handobj.geometry.body_contact import wrist_body_contact_strict
+
+                body_geom, _, _ = wrist_body_contact_strict(kpts, side)
             if label == "holding":
                 y, ev = gate_label(
                     "holding", p_hold=score, vis=vis, cfg=cfg, label_only=label_only
@@ -129,7 +134,9 @@ def _obs_from_analysis(analysis, cfg: FilterConfig, *, label_only: bool) -> tupl
                 )
             else:
                 y, ev = "U", 0.0
-            bucket.append(Obs(t=t, slot=slot, y=y, e=ev, on_body=on_body))
+            bucket.append(
+                Obs(t=t, slot=slot, y=y, e=ev, on_body=on_body, body_geom=body_geom)
+            )
     return left, right
 
 

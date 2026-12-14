@@ -49,6 +49,10 @@ class FilterConfig:
     at_body_fraction_high: float = 0.80
     at_body_fraction_low: float = 0.20
 
+    # Piloto: objeto (≥single_frame_hold_min) → cuerpo (body_geom) → vacío visible (mismo score).
+    concealment_chain: bool = True
+    approach_causal_link_when_chain: bool = False
+
     limitations_always: tuple[str, ...] = field(
         default_factory=lambda: (
             "hoi_does_not_track_object_identity",
@@ -84,4 +88,9 @@ def filter_config_from_env(base: FilterConfig | None = None) -> FilterConfig:
     v = _f("THEFT_FILTER_MIN_CHUNK_DURATION_S")
     if v is not None:
         cfg.min_chunk_duration_s = v
+    raw = os.environ.get("THEFT_FILTER_CONCEALMENT_CHAIN", "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        cfg.concealment_chain = False
+    elif raw in ("1", "true", "yes", "on"):
+        cfg.concealment_chain = True
     return cfg

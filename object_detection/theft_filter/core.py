@@ -20,6 +20,7 @@ class Obs:
     y: Label
     e: float = 0.0
     on_body: bool = False
+    body_geom: bool = False
 
 
 @dataclass
@@ -110,7 +111,7 @@ def gate_label(
 def _despeckle(frames: list[Obs], cfg: FilterConfig) -> list[Obs]:
     if not frames:
         return []
-    out = [Obs(f.t, f.slot, f.y, f.e, f.on_body) for f in frames]
+    out = [Obs(f.t, f.slot, f.y, f.e, f.on_body, f.body_geom) for f in frames]
     evaluable = [i for i, f in enumerate(out) if f.y != "U"]
     if len(evaluable) < 3:
         return out
@@ -142,7 +143,9 @@ def _despeckle(frames: list[Obs], cfg: FilterConfig) -> list[Obs]:
             ):
                 continue
             for i in idxs:
-                out[i] = Obs(out[i].t, out[i].slot, "U", 0.0, out[i].on_body)
+                out[i] = Obs(
+                    out[i].t, out[i].slot, "U", 0.0, out[i].on_body, out[i].body_geom
+                )
     return out
 
 
@@ -245,6 +248,93 @@ def _coverage(frames: list[Obs], t0: float, t1: float) -> tuple[float, float]:
     return ev_s / duration, gap
 
 
+def classify_hand_concealment_chain(
+    hand: HandName,
+    frames: list[Obs],
+    *,
+    t0: float,
+    t1: float,
+    cfg: FilterConfig,
+    alarm_end: float | None = None,
+) -> HandResult:
+    """
+    Misma mano: (1) holding ≥ umbral 1 frame, (2) body_geom, (3) empty ≥ umbral tras el cuerpo.
+    """
+    alarm_end = t1 if alarm_end is None else alarm_end
+    cleaned = _despeckle(frames, cfg)
+    cov, gap = _coverage(cleaned, t0, t1)
+    score_min = cfg.single_frame_hold_min_score
+    hold_frames = [f for f in cleaned if f.y == "H" and f.e >= score_min]
+    base = HandResult(
+        hand=hand,
+        outcome="UNRESOLVED",
+        reason="insufficient_evidence",
+        confidence=0.0,
+        coverage=cov,
+        phases=[],
+    )
+    if not hold_frames:
+        if cov >= cfg.never_held_min_coverage and gap <= cfg.never_held_max_unobserved_gap_s + cfg.time_eps_s:
+            base.outcome = "NEVER_HELD"
+            base.reason = "never_held"
+        return base
+
+    first_hold_t = min(f.t for f in hold_frames)
+    c_hold = max(f.e for f in hold_frames)
+    base.hold_start = first_hold_t
+    base.hold_end = max(f.t + f.slot for f in hold_frames)
+    base.c_hold = c_hold
+    base.phases = ["holding"]
+
+    body_frames = [f for f in cleaned if f.body_geom and f.t + 1e-6 >= first_hold_t]
+    if not body_frames:
+        base.outcome = "OPEN_AFTER_HOLD"
+        base.reason = "no_body_approach_same_hand"
+        base.confidence = cfg.wrists_not_visible_confidence
+        base.release_t = base.hold_end
+        return base
+
+    t_body = min(f.t for f in body_frames)
+    base.phases.append("body")
+
+    after_body = [f for f in cleaned if f.t + 1e-6 >= t_body]
+    holds_after = [f for f in after_body if f.y == "H" and f.e >= score_min]
+    empties_after = [f for f in after_body if f.y == "E" and f.e >= score_min]
+
+    if empties_after:
+        first_empty = min(empties_after, key=lambda f: f.t)
+        if any(h.t < first_empty.t - 1e-6 for h in holds_after):
+            base.outcome = "STILL_HOLDING"
+            base.reason = "still_holding_after_body"
+            base.confidence = c_hold
+            return base
+        c_empty = max(f.e for f in empties_after)
+        base.outcome = "TRANSITION"
+        base.reason = "holding_body_then_empty_same_hand"
+        base.confidence = min(c_hold, c_empty)
+        base.c_empty = c_empty
+        base.release_t = t_body
+        base.empty_confirm_t = first_empty.t + first_empty.slot
+        base.phases.append("empty")
+        on_body = sum(1 for f in empties_after if f.on_body) / len(empties_after)
+        base.release_zone = _release_zone(on_body, cfg)
+        if first_empty.t >= alarm_end - 1e-6:
+            base.reason = "holding_body_then_empty_same_hand_next_chunk"
+        return base
+
+    if holds_after:
+        base.outcome = "STILL_HOLDING"
+        base.reason = "still_holding"
+        base.confidence = c_hold
+        return base
+
+    base.outcome = "OPEN_AFTER_HOLD"
+    base.reason = "empty_not_confirmed_after_body"
+    base.confidence = cfg.wrists_not_visible_confidence
+    base.release_t = t_body
+    return base
+
+
 def classify_hand(
     hand: HandName,
     frames: list[Obs],
@@ -255,6 +345,10 @@ def classify_hand(
     alarm_end: float | None = None,
 ) -> HandResult:
     """Classify one hand on a timeline. alarm_end limits which later holds count as returns."""
+    if cfg.concealment_chain:
+        return classify_hand_concealment_chain(
+            hand, frames, t0=t0, t1=t1, cfg=cfg, alarm_end=alarm_end
+        )
     alarm_end = t1 if alarm_end is None else alarm_end
     cleaned = _despeckle(frames, cfg)
     # Drop next-chunk holding whose onset would fall outside the return window by
@@ -515,10 +609,14 @@ def decide(
     }
     _transfer(hands, {"left": left, "right": right}, cfg)
 
-    if har.state == "no_approach":
+    if har.state == "no_approach" and not cfg.concealment_chain:
         return _no_approach(chunk_id, hands, har, cfg, limitations, export_fps, t0, t1)
 
-    timing_used = _link_approach(hands, har, cfg)
+    if cfg.concealment_chain:
+        limitations.append("concealment_chain_same_hand_geom")
+        timing_used = False
+    else:
+        timing_used = _link_approach(hands, har, cfg)
     if har.state == "approach" and not har.events:
         limitations.append("approach_timing_unavailable")
 
@@ -593,7 +691,8 @@ def decide(
                     alarm_end=alarm_end,
                 )
             _transfer(hands, merged, cfg)
-            _link_approach(hands, har, cfg)
+            if not cfg.concealment_chain:
+                _link_approach(hands, har, cfg)
             next_meta = {
                 "status": "examined",
                 "return_detected": any(
@@ -642,7 +741,11 @@ def decide(
     if transitions:
         best = max(transitions, key=lambda h: h.confidence)
         if best.confidence > cfg.threshold:
-            if har.events and best.hand not in {e.hand for e in har.events}:
+            if (
+                not cfg.concealment_chain
+                and har.events
+                and best.hand not in {e.hand for e in har.events}
+            ):
                 limitations.append("approach_hand_differs_from_transition_hand")
             return _result(
                 chunk_id,

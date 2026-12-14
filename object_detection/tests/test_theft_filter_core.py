@@ -3,12 +3,34 @@ from theft_filter.config import FilterConfig
 from theft_filter.core import ApproachEvent, HarView, Obs, decide
 
 
-def _frames(labels: str, fps: float, *, t0: float = 0.0, on_body: bool = False, e: float = 0.9):
+def _cfg_legacy(**kwargs) -> FilterConfig:
+    return FilterConfig(concealment_chain=False, **kwargs)
+
+
+def _frames(
+    labels: str,
+    fps: float,
+    *,
+    t0: float = 0.0,
+    on_body: bool = False,
+    e: float = 0.9,
+    body_geom: str = "",
+):
     slot = 1.0 / fps
     out = []
     for i, ch in enumerate(labels):
         y = {"H": "H", "E": "E", "U": "U"}[ch]
-        out.append(Obs(t0 + i * slot, slot, y, 0.0 if y == "U" else e, on_body and y == "E"))
+        bg = (i < len(body_geom) and body_geom[i] == "B") or False
+        out.append(
+            Obs(
+                t0 + i * slot,
+                slot,
+                y,
+                0.0 if y == "U" else e,
+                on_body and y == "E",
+                body_geom=bg,
+            )
+        )
     return out
 
 
@@ -21,7 +43,7 @@ def _har_approach():
 
 
 def test_pocket_empty_is_tentative_theft_at_both_rates():
-    cfg = FilterConfig()
+    cfg = _cfg_legacy()
     for fps, hold_n, empty_n in ((6, 6, 4), (3, 3, 2)):
         labels = "H" * hold_n + "E" * empty_n + "E" * hold_n
         result = decide(
@@ -41,7 +63,7 @@ def test_pocket_empty_is_tentative_theft_at_both_rates():
 
 
 def test_return_on_one_hand_keeps_the_other():
-    cfg = FilterConfig()
+    cfg = _cfg_legacy()
     fps = 6.0
     # both release after 1s hold + 0.67s empty, then left holds again in the next second
     left_alarm = _frames("H" * 6 + "E" * 6, fps)
@@ -67,7 +89,7 @@ def test_return_on_one_hand_keeps_the_other():
 
 
 def test_same_hand_return_is_false_positive():
-    cfg = FilterConfig()
+    cfg = _cfg_legacy()
     fps = 6.0
     alarm = _frames("H" * 6 + "E" * 6, fps)
     t1 = 12 / fps
@@ -89,7 +111,7 @@ def test_same_hand_return_is_false_positive():
 
 
 def test_flicker_does_not_release():
-    cfg = FilterConfig()
+    cfg = _cfg_legacy()
     fps = 6.0
     labels = "HHHEHHHHHHHHHH"  # one empty frame inside holding, chunk >= 2 s
     result = decide(
@@ -107,7 +129,7 @@ def test_flicker_does_not_release():
 
 
 def test_wrists_not_visible_stays_indeterminate():
-    cfg = FilterConfig()
+    cfg = _cfg_legacy()
     fps = 6.0
     labels = "H" * 8 + "U" * 10
     result = decide(
@@ -127,7 +149,7 @@ def test_wrists_not_visible_stays_indeterminate():
 
 
 def test_no_approach_shelf_return_is_false_positive():
-    cfg = FilterConfig()
+    cfg = _cfg_legacy()
     fps = 6.0
     labels = "H" * 6 + "E" * 8
     result = decide(
@@ -145,7 +167,7 @@ def test_no_approach_shelf_return_is_false_positive():
 
 
 def test_single_frame_hold_high_conf_between_empty():
-    cfg = FilterConfig(single_frame_hold_min_score=0.9)
+    cfg = _cfg_legacy(single_frame_hold_min_score=0.9)
     fps = 6.0
     labels = "E" * 5 + "H" + "E" * 8
     slot = 1.0 / fps
@@ -172,7 +194,7 @@ def test_single_frame_hold_high_conf_between_empty():
 
 
 def test_hold_then_back_turn_then_empty_aggregate():
-    cfg = FilterConfig(
+    cfg = _cfg_legacy(
         single_frame_hold_min_score=0.9,
         empty_confirm_after_hold_s=0.34,
     )
@@ -199,20 +221,25 @@ def test_hold_then_back_turn_then_empty_aggregate():
 
 
 def test_fast_grab_one_holding_frame_at_sixty_pct():
-    """Piloto: un frame HOI ~60% + vacío breve (robo rápido)."""
-    cfg = FilterConfig(empty_confirm_after_hold_s=0.34)
+    """Piloto cadena: hold 60% → cuerpo → vacío."""
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
     fps = 6.0
     slot = 1.0 / fps
-    labels = "UUH" + "EEE" + "U" * 6  # chunk 2.0 s @ 6 fps
+    labels = "UUH" + "BBU" + "EE" + "UU" + "UU"  # chunk 2.0 s @ 6 fps
     obs = []
     for i, ch in enumerate(labels):
         if ch == "H":
-            e = 0.60
+            e, bg = 0.60, False
         elif ch == "E":
-            e = 0.88
+            e, bg = 0.88, False
+        elif ch == "B":
+            e, bg, ch_y = 0.0, True, "U"
+            obs.append(Obs(i * slot, slot, ch_y, e, False, body_geom=bg))
+            continue
         else:
-            e = 0.0
-        obs.append(Obs(i * slot, slot, ch, e, ch == "E"))
+            e, bg = 0.0, False
+        y = {"H": "H", "E": "E", "U": "U"}[ch]
+        obs.append(Obs(i * slot, slot, y, e, ch == "E", body_geom=bg))
     result = decide(
         left=_frames("U" * len(labels), fps),
         right=obs,
@@ -226,10 +253,29 @@ def test_fast_grab_one_holding_frame_at_sixty_pct():
     )
     assert result["verdict"] == "tentative_theft", result
     assert result["hands"]["right"]["outcome"] == "TRANSITION"
+    assert result["reason"] == "holding_body_then_empty_same_hand"
+
+
+def test_concealment_chain_without_body_is_not_theft():
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    fps = 6.0
+    labels = "H" + "U" * 4 + "E" * 8
+    result = decide(
+        left=_frames("E" * len(labels), fps),
+        right=_frames(labels, fps, e=0.85),
+        t0=0.0,
+        t1=len(labels) / fps,
+        har=HarView(state="no_approach", wrist_coverage=1.0),
+        cfg=cfg,
+        next_status="not_needed",
+        export_fps=fps,
+    )
+    assert result["verdict"] != "tentative_theft"
+    assert result["hands"]["right"]["reason"] == "no_body_approach_same_hand"
 
 
 def test_short_chunk_is_indeterminate():
-    cfg = FilterConfig()
+    cfg = _cfg_legacy()
     labels = "HE"
     result = decide(
         left=_frames("EE", 6),
