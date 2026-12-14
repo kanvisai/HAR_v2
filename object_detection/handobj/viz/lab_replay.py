@@ -128,6 +128,24 @@ def draw_wrist_zones(
             )
 
 
+def _har_body_overlay_line(
+    ts_s: float, har_events: list[dict[str, Any]]
+) -> str:
+    active = _har_active(ts_s, har_events) if har_events else []
+    if active:
+        hands: list[str] = []
+        for ev in active:
+            h = str(ev.get("hand", "?"))
+            if h == "left":
+                hands.append("izq.")
+            elif h == "right":
+                hands.append("der.")
+            else:
+                hands.append(h)
+        return f"Mano al cuerpo: SÍ ({', '.join(hands)})"
+    return "Mano al cuerpo: no"
+
+
 def draw_lab_replay_frame(
     bgr: np.ndarray,
     fr: FrameItem,
@@ -139,10 +157,9 @@ def draw_lab_replay_frame(
     show_zones: bool = True,
 ) -> np.ndarray:
     af = overlay_row_to_analyzed_frame(fr, row)
-    out = draw_analyzed_frame(af, bgr, options=opts)
     ts_s = float(row.get("ts_s", fr.ts_ms / 1000.0))
-    if show_har and har_events:
-        draw_har_v3_banner(out, ts_s=ts_s, har_events=har_events)
+    har_line = _har_body_overlay_line(ts_s, har_events) if show_har else None
+    out = draw_analyzed_frame(af, bgr, options=opts, har_body_line=har_line)
     if show_zones:
         draw_wrist_zones(
             out,

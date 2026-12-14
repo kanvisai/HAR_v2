@@ -49,6 +49,7 @@ def draw_analyzed_frame(
     bgr: np.ndarray,
     *,
     options: OverlayDrawOptions | None = None,
+    har_body_line: str | None = None,
 ) -> np.ndarray:
     opts = options or OverlayDrawOptions()
     out = bgr.copy()
@@ -137,7 +138,8 @@ def draw_analyzed_frame(
         hl_color = (120, 180, 255)
     else:
         hl_color = (80, 160, 255)
-    cv2.rectangle(out, (0, 0), (out.shape[1], 56), (20, 22, 28), -1)
+    panel_h = 118 if har_body_line else 56
+    cv2.rectangle(out, (0, 0), (out.shape[1], panel_h), (20, 22, 28), -1)
     cv2.putText(
         out,
         headline,
@@ -149,6 +151,20 @@ def draw_analyzed_frame(
         cv2.LINE_AA,
     )
     y = 72
+    if har_body_line:
+        har_yes = har_body_line.strip().lower().startswith("mano al cuerpo: sí")
+        har_color = (80, 120, 255) if har_yes else (150, 150, 150)
+        cv2.putText(
+            out,
+            har_body_line,
+            (12, 62),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.58,
+            har_color,
+            2,
+            cv2.LINE_AA,
+        )
+        y = 88
     for side, fused, roi in (
         ("left", af.left, af.left_roi),
         ("right", af.right, af.right_roi),
