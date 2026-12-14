@@ -19,12 +19,10 @@ for p in (_HAR, _FRAMES):
         sys.path.insert(0, str(p))
 from pocket_filter.io import load_poses_array  # noqa: E402
 from hybrid_chunk_loader import (  # noqa: E402
-    _ClipVideoCache,
     jpeg_video_frame_index,
     pose_global_sequence_id,
-    resolve_overlay_for_frame,
 )
-from kanvis_sync import _inference_imgsz, _load_playback_poses  # noqa: E402
+from kanvis_sync import _inference_imgsz  # noqa: E402
 from handobj.io.chunk_resolve import (  # noqa: E402
     discover_chunk_paths,
     logical_chunk_id_from_dirname,
@@ -44,7 +42,6 @@ from handobj.io.pose_coords import (  # noqa: E402
     pose_projection_debug_line,
     pose_row_to_kpts,
     pose_space_from_meta,
-    select_pose_row_and_video_space,
 )
 
 LS, RS, LE, RE, LW, RW, LH, RH = range(8)
@@ -409,12 +406,6 @@ def load_session(
     global_i = 0
     seen_keys: set[tuple[str, str]] = set()
     imgsz = _inference_imgsz(session_dir)
-    playback, pb_valid = _load_playback_poses(session_dir)
-    merged: np.ndarray | None = None
-    merged_path = session_dir / "merged.npy"
-    if merged_path.is_file():
-        merged, _ = load_poses_array(merged_path)
-    clip_cache = _ClipVideoCache(session_dir / "clip_buffer.mp4")
 
     for chunk_dir in chunks:
         logical_cid = logical_chunk_id_from_dirname(chunk_dir.name) or chunk_dir.name
@@ -455,31 +446,24 @@ def load_session(
             if bgr is None:
                 continue
             h, w = bgr.shape[:2]
-            si = int(entry.get("source_index", entry.get("order", 0)))
+            si = int(
+                entry.get(
+                    "source_index",
+                    entry.get("poses_full_row_index", entry.get("order", 0)),
+                )
+            )
             si = int(np.clip(si, 0, len(poses) - 1))
             vi = jpeg_video_frame_index(chunk_meta, entry, video_fps=video_fps)
             pose_gi = pose_global_sequence_id(chunk_meta, si)
-            overlay, pose_source, coord_mode = resolve_overlay_for_frame(
-                local_pose=poses[si],
-                playback=playback,
-                pb_valid=pb_valid,
-                merged=merged,
-                jpeg_video_i=vi,
-                pose_global_i=pose_gi,
-                dense_jpeg=dense,
-                chunk_kmeta=chunk_meta,
-                bgr=bgr,
-                clip_cache=clip_cache,
+            # C1 / filtro: cada JPEG del manifest ↔ poses_full[source_index] (sin playback/merged).
+            pose_source = "chunk_npy"
+            video_space = bool(
+                dense
+                or chunk_meta.get("materialized_from_dense")
+                or chunk_meta.get("frames_uploaded_from_clip_dense")
             )
-            proj_row, video_space, proj_kind = select_pose_row_and_video_space(
-                dense_jpeg=dense,
-                pose_space=pose_space,
-                chunk_dir_name=storage_name,
-                local_pose=poses[si],
-                overlay_pose=overlay,
-                coord_mode=coord_mode,
-                pose_source=pose_source,
-            )
+            coord_mode = "video" if video_space else "letterbox"
+            proj_row = poses[si]
             conf_row = None
             if chunk_conf is not None and 0 <= si < len(chunk_conf):
                 conf_row = chunk_conf[si]
@@ -504,13 +488,13 @@ def load_session(
                 pose_source=pose_source,
                 coord_mode=coord_mode,
                 source_index=si,
+                jpeg_video_i=vi,
+                pose_global_i=pose_gi,
             )
             if chunk_valid is not None and 0 <= si < len(chunk_valid) and not bool(
                 chunk_valid[si]
             ):
-                # Fila chunk inválida: no inventar pose; sí permitir playback/merged ya elegido.
-                if proj_kind in ("local", "overlay_fallback") and pose_source == "chunk_npy":
-                    kpts = np.full((8, 3), np.nan, dtype=np.float64)
+                kpts = np.full((8, 3), np.nan, dtype=np.float64)
             bbox = person_bbox_from_kpts(kpts, w, h)
             ts_ms = frame_ts_ms(
                 entry,
@@ -536,7 +520,6 @@ def load_session(
             )
             global_i += 1
 
-    clip_cache.close()
     frames_out.sort(
         key=lambda f: (
             f.ts_ms,

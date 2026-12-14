@@ -153,6 +153,8 @@ def pose_projection_debug_line(
     pose_source: str,
     coord_mode: str,
     source_index: int,
+    jpeg_video_i: int | None = None,
+    pose_global_i: int | None = None,
 ) -> str:
     mw, mh = manifest_jpeg_size(entry)
     size_warn = ""
@@ -165,9 +167,14 @@ def pose_projection_debug_line(
         else "(—)"
     )
     fixed = " fixed" if chunk_dir_name.endswith("_fixed") else ""
+    sync = ""
+    if jpeg_video_i is not None:
+        sync = f" clip_f{jpeg_video_i}"
+        if pose_global_i is not None and jpeg_video_i != pose_global_i:
+            sync += f"≠seq{pose_global_i}"
     return (
         f"pose:{pose_space}{fixed} src={pose_source}/{coord_mode} "
-        f"si={source_index} ord={entry.get('order')} "
+        f"si={source_index} ord={entry.get('order')}{sync} "
         f"decode={jpeg_w}×{jpeg_h}{size_warn} LS_px={sh_px}"
     )
 
