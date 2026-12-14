@@ -1,0 +1,60 @@
+# Pose MinIO / `_fixed` — contrato consumidor (C1) y paridad visor
+
+Referencia operativa acordada con C1 para depurar desalineación esqueleto ↔ JPEG.
+
+## §3.1 Proyección consumidor (`video_normalized`)
+
+Cuando `meta.json` o `frames_meta.json` declaran **explícitamente**:
+
+```text
+pose_coordinate_space: video_normalized
+```
+
+(o `pose_coordinate_space_schema: kanvis_pose_chunk_v1`):
+
+1. Usar **solo** `poses_full[source_index]` del manifest (fila por JPEG).
+2. Proyectar a píxeles del **JPEG decodificado** (no un 1280×720 fijo de sesión):
+   - `px = x_norm * jpeg_width_decode`
+   - `py = y_norm * jpeg_height_decode`
+3. **No** aplicar corrección legacy `legacy_infer_xy_over_native_wh` encima.
+4. **No** deshacer letterbox YOLO en el consumidor (C1 ya hizo remap en republicación).
+
+Implementación: `c1_video_normalized_row_to_kpts()` en `object_detection/handobj/io/pose_coords.py`.
+
+Chunks **sin** meta explícita → ruta **hybrid** (`resolve_overlay_for_frame` + `pose_pixel_kpts`), como el visor HAR histórico.
+
+## Prueba de un frame (separar datos C1 vs UI)
+
+```bash
+cd object_detection/service
+./deploy.sh pose-diagnose SESSION_ID --chunk chunk_001 --frame 32
+```
+
+Interpretación:
+
+| Resultado | Conclusión |
+|-----------|------------|
+| `px` C1 cae sobre el hombro en el bitmap y el overlay en pantalla va corrido | UI (escala canvas / letterbox de widget); el visor Tk escala imagen+overlay juntos tras dibujar — revisar si hay otro transform. |
+| `px` cae en vacío (muy a la derecha) con sujeto centro-izquierda y meta `video_normalized` | **Datos C1** incoherentes (meta dice vídeo, `.npy` legacy). |
+| `LS_norm` ~ (0.85, 0.90) con persona no en el borde | Marca `C1_DATA_SUSPECT` en debug del visor. |
+
+## Trampa `_fixed`
+
+El pipeline C1 puede etiquetar `video_normalized` en `_fixed` **copiando las mismas cifras** del chunk original si el original ya mentía en meta.
+
+**No** inferir `video_normalized` solo por nombre `chunk_NNN_fixed` sin meta.
+
+Remedio en origen (C1):
+
+```bash
+python .../fix_session_chunk_pose_coords.py SESSION --chunk chunk_001 --force
+```
+
+## Diagnóstico y visor
+
+- `KANVIS_POSE_DEBUG=1` → línea con `LS_norm`, `proj=c1_video` vs `hybrid_*`, `C1_DATA_SUSPECT`.
+- Filtro robo usa el mismo `load_session()`; si los datos están mal, HOI/veredicto también.
+
+## UI (visor Tk)
+
+Dibujar overlays sobre el `bgr` decodificado y **después** escalar el RGB para el `PhotoImage` (escala uniforme). No aplicar “fudge” de offsets en pose.

@@ -32,9 +32,11 @@ from handobj.io.chunk_resolve import (  # noqa: E402
 )
 from handobj.io.pose_coords import (  # noqa: E402
     SPACE_VIDEO,
+    c1_norm_suspect_wrong_space,
+    c1_shoulder_norm,
+    c1_video_normalized_row_to_kpts,
     hybrid_pose_kpts_with_fallback,
     pose_projection_debug_line,
-    pose_row_to_kpts,
     pose_space_from_meta_detailed,
 )
 
@@ -484,16 +486,10 @@ def load_session(
                     if chunk_conf is not None and 0 <= si < len(chunk_conf)
                     else None
                 )
-                kpts = pose_row_to_kpts(
-                    poses[si],
-                    w,
-                    h,
-                    pose_space=SPACE_VIDEO,
-                    video_space=True,
-                    chunk_meta=chunk_meta,
-                    frames_meta_root=fm_dict,
-                    imgsz=imgsz,
-                    conf_row=conf_row,
+                row_si = poses[si]
+                ls_norm = c1_shoulder_norm(row_si)
+                kpts = c1_video_normalized_row_to_kpts(
+                    row_si, w, h, conf_row=conf_row
                 )
             else:
                 overlay, pose_source, coord_mode = resolve_overlay_for_frame(
@@ -512,6 +508,11 @@ def load_session(
                     overlay, w, h, coord_mode=coord_mode, imgsz=imgsz
                 )
                 projection = f"hybrid_{coord_mode}"
+            ls_dbg = (
+                c1_shoulder_norm(poses[si])
+                if _use_c1_explicit_video_projection(pose_space, pose_space_explicit)
+                else (None, None)
+            )
             dbg = pose_projection_debug_line(
                 entry=entry,
                 pose_space=pose_space,
@@ -525,6 +526,12 @@ def load_session(
                 jpeg_video_i=vi,
                 pose_global_i=pose_gi,
                 projection=projection,
+                shoulder_norm=ls_dbg,
+                c1_data_suspect=(
+                    c1_norm_suspect_wrong_space(ls_dbg[0], ls_dbg[1])
+                    if ls_dbg[0] is not None
+                    else False
+                ),
             )
             if (
                 respect_valid_mask

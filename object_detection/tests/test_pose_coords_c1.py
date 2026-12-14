@@ -48,12 +48,16 @@ def test_legacy_scale_from_meta_defaults():
     assert sy == 720 / 360
 
 
-def test_fixed_chunk_defaults_video_normalized():
+def test_fixed_folder_without_meta_stays_legacy():
+    assert pose_space_from_meta({}, None, chunk_dir_name="chunk_003_fixed") == SPACE_LEGACY
     assert (
-        pose_space_from_meta({}, None, chunk_dir_name="chunk_003_fixed")
+        pose_space_from_meta(
+            {"pose_coordinate_space": "video_normalized"},
+            None,
+            chunk_dir_name="chunk_003_fixed",
+        )
         == SPACE_VIDEO
     )
-    assert pose_space_from_meta({}, None, chunk_dir_name="chunk_003") == SPACE_LEGACY
 
 
 def test_dense_jpeg_uses_local_pose_not_merged_overlay():

@@ -42,6 +42,7 @@ Comandos:
   smoke <sesión> <chunk>   Prueba MinIO real (gRPC dentro del contenedor en marcha)
   smoke --on-host ...      Igual pero con python3 del host (requiere pip install grpcio)
   minio-ls <sesión> [--chunk chunk_NNN]  Lista claves/chunks (mismo MinIO que el contenedor)
+  pose-diagnose <sesión> [--chunk chunk_NNN] [--frame N]  Baja chunk de MinIO y diagnostica pose↔JPEG
   hoi-ping                  Prueba arranque del worker HOI-DETR (GPU, una vez)
   smoke-local           pytest sin MinIO (4 tests en memoria)
   smoke-docker          smoke-local dentro de la imagen (sin MinIO)
@@ -562,6 +563,47 @@ cmd_hoi_ping() {
   docker exec "$CONTAINER" python3 /opt/har_v2/object_detection/service/hoi_worker_ping.py
 }
 
+cmd_pose_diagnose() {
+  if [[ $# -lt 1 ]]; then
+    echo "Uso: $(basename "$0") pose-diagnose <session_id> [--chunk chunk_001] [--frame 32]" >&2
+    exit 2
+  fi
+  need_minio_env
+  local session="$1"
+  shift
+  local chunk="chunk_001"
+  local frame=32
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --chunk) chunk="$2"; shift 2 ;;
+      --frame) frame="$2"; shift 2 ;;
+      *) echo "opción desconocida: $1" >&2; exit 2 ;;
+    esac
+  done
+  export KANVIS_MINIO_BUCKET="${KANVIS_MINIO_BUCKET:-kanvis-chunks}"
+  export KANVIS_SESSION_SEARCH_ROOT="${KANVIS_SESSION_SEARCH_ROOT:-sessions/cliente-demo}"
+  run_pose_diagnose() {
+    python3 "$OD/tools/diagnose_chunk_pose.py" \
+      --session "$session" --chunk "$chunk" --frame "$frame"
+  }
+  if docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "==> pose-diagnose vía docker exec $CONTAINER"
+    docker exec \
+      -e MINIO_ENDPOINT \
+      -e MINIO_ACCESS_KEY \
+      -e MINIO_SECRET_KEY \
+      -e "MINIO_SECURE=${MINIO_SECURE:-0}" \
+      -e KANVIS_MINIO_BUCKET \
+      -e KANVIS_SESSION_SEARCH_ROOT \
+      "$CONTAINER" \
+      python3 /opt/har_v2/object_detection/tools/diagnose_chunk_pose.py \
+      --session "$session" --chunk "$chunk" --frame "$frame"
+    return
+  fi
+  echo "==> pose-diagnose en host (contenedor parado)"
+  run_pose_diagnose
+}
+
 cmd_minio_ls() {
   if [[ $# -lt 1 ]]; then
     echo "Uso: $(basename "$0") minio-ls <session_id|prefijo> [--chunk chunk_001]" >&2
@@ -610,6 +652,7 @@ case "${1:-}" in
   recover-mmcv) shift; cmd_recover_mmcv "$@" ;;
   smoke) shift; cmd_smoke "$@" ;;
   minio-ls) shift; cmd_minio_ls "$@" ;;
+  pose-diagnose) shift; cmd_pose_diagnose "$@" ;;
   hoi-ping) cmd_hoi_ping ;;
   theft-viewer) cmd_theft_viewer ;;
   theft-viewer-client) shift; cmd_theft_viewer_client "$@" ;;

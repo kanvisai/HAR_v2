@@ -51,8 +51,8 @@ def pose_space_from_meta_detailed(
         schema = src.get("pose_coordinate_space_schema")
         if schema == SCHEMA_V1:
             return SPACE_VIDEO, True
-    if chunk_dir_name.endswith("_fixed"):
-        return SPACE_VIDEO, False
+    # No inferir video_normalized solo por carpeta *_fixed (C1: meta puede mentir).
+    _ = chunk_dir_name
     return SPACE_LEGACY, False
 
 
@@ -193,6 +193,56 @@ def select_pose_row_and_video_space(
     return overlay_pose, coord_mode == "video", pose_source
 
 
+def c1_shoulder_norm(row: np.ndarray) -> tuple[float | None, float | None]:
+    if row is None or len(row) < 1:
+        return None, None
+    p = np.asarray(row[0], dtype=np.float64)
+    if not np.isfinite(p[:2]).all():
+        return None, None
+    return float(p[0]), float(p[1])
+
+
+def c1_norm_suspect_wrong_space(x_norm: float | None, y_norm: float | None) -> bool:
+    """Hombro ~0,85/0,90 con sujeto no en el borde → datos o meta incoherentes (C1)."""
+    if x_norm is None or y_norm is None:
+        return False
+    return x_norm > 0.72 and y_norm > 0.68
+
+
+def c1_video_normalized_row_to_kpts(
+    row: np.ndarray,
+    jpeg_w: int,
+    jpeg_h: int,
+    *,
+    conf_row: np.ndarray | None = None,
+) -> np.ndarray:
+    """px = x_norm * decode_w/h. Sin legacy ni inverse letterbox YOLO (C1 §3.1)."""
+    out = np.full((8, 3), np.nan, dtype=np.float64)
+    for j in range(min(8, len(row))):
+        p = row[j]
+        if getattr(p, "ndim", 0) == 0:
+            continue
+        x, y = float(p[0]), float(p[1])
+        if not np.isfinite((x, y)).all():
+            continue
+        if (
+            max(abs(x), abs(y)) > 1.5
+            and abs(x) <= jpeg_w * 1.05
+            and abs(y) <= jpeg_h * 1.05
+        ):
+            px, py = x, y
+        else:
+            px, py = x * jpeg_w, y * jpeg_h
+        if conf_row is not None and j < len(conf_row) and np.isfinite(conf_row[j]):
+            conf = float(conf_row[j])
+        elif len(p) >= 3 and np.isfinite(p[2]):
+            conf = float(p[2])
+        else:
+            conf = 1.0
+        out[j, 0], out[j, 1], out[j, 2] = px, py, conf
+    return out
+
+
 def pose_row_to_kpts(
     row: np.ndarray,
     jpeg_w: int,
@@ -253,6 +303,8 @@ def pose_projection_debug_line(
     jpeg_video_i: int | None = None,
     pose_global_i: int | None = None,
     projection: str = "",
+    shoulder_norm: tuple[float | None, float | None] | None = None,
+    c1_data_suspect: bool = False,
 ) -> str:
     mw, mh = manifest_jpeg_size(entry)
     size_warn = ""
@@ -276,8 +328,12 @@ def pose_projection_debug_line(
         if pose_global_i is not None and jpeg_video_i != pose_global_i:
             sync += f"≠seq{pose_global_i}"
     proj = f" proj={projection}" if projection else ""
+    sn = ""
+    if shoulder_norm and shoulder_norm[0] is not None:
+        sn = f" LS_norm=({shoulder_norm[0]:.3f},{shoulder_norm[1]:.3f})"
+    warn = " C1_DATA_SUSPECT" if c1_data_suspect else ""
     return (
-        f"pose:{pose_space}{fixed} src={pose_source}/{coord_mode}{proj} "
+        f"pose:{pose_space}{fixed} src={pose_source}/{coord_mode}{proj}{sn}{warn} "
         f"si={source_index} ord={entry.get('order')}{sync} "
         f"decode={jpeg_w}×{jpeg_h}{size_warn} nj={nj} LS_px={sh_px}"
     )
