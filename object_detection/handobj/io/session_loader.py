@@ -379,6 +379,8 @@ def load_session(
     only_chunk: str | None = None,
     user_id: str | None = None,
     video_sample_fps: float | None = 6.0,
+    strip_pose_low_conf: bool = True,
+    respect_valid_mask: bool = True,
 ) -> SessionClip:
     session_dir = session_dir.expanduser().resolve()
     session_id = session_dir.name
@@ -412,7 +414,10 @@ def load_session(
         poses_path = chunk_dir / "poses_full.npy"
         if not poses_path.is_file():
             continue
-        poses, chunk_conf = load_poses_array(poses_path)
+        poses, chunk_conf = load_poses_array(
+            poses_path,
+            min_conf=0.5 if strip_pose_low_conf else None,
+        )
         dense_by_chunk[logical_cid] = poses
         manifest, fps, fm_root = _load_manifest(chunk_dir)
         export_fps = fps
@@ -458,7 +463,8 @@ def load_session(
             # C1 / filtro: cada JPEG del manifest ↔ poses_full[source_index] (sin playback/merged).
             pose_source = "chunk_npy"
             video_space = bool(
-                dense
+                pose_space == SPACE_VIDEO
+                or dense
                 or chunk_meta.get("materialized_from_dense")
                 or chunk_meta.get("frames_uploaded_from_clip_dense")
             )
@@ -491,8 +497,11 @@ def load_session(
                 jpeg_video_i=vi,
                 pose_global_i=pose_gi,
             )
-            if chunk_valid is not None and 0 <= si < len(chunk_valid) and not bool(
-                chunk_valid[si]
+            if (
+                respect_valid_mask
+                and chunk_valid is not None
+                and 0 <= si < len(chunk_valid)
+                and not bool(chunk_valid[si])
             ):
                 kpts = np.full((8, 3), np.nan, dtype=np.float64)
             bbox = person_bbox_from_kpts(kpts, w, h)

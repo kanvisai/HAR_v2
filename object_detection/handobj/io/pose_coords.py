@@ -160,6 +160,11 @@ def pose_projection_debug_line(
     size_warn = ""
     if mw and mh and (mw != jpeg_w or mh != jpeg_h):
         size_warn = f" manifest≠decode({mw}×{mh})"
+    nj = sum(
+        1
+        for j in range(min(8, kpts.shape[0]))
+        if np.isfinite(kpts[j, :2]).all()
+    )
     sh = kpts[0] if kpts.shape[0] > 0 else np.array([np.nan, np.nan])
     sh_px = (
         f"({sh[0]:.0f},{sh[1]:.0f})"
@@ -175,7 +180,7 @@ def pose_projection_debug_line(
     return (
         f"pose:{pose_space}{fixed} src={pose_source}/{coord_mode} "
         f"si={source_index} ord={entry.get('order')}{sync} "
-        f"decode={jpeg_w}×{jpeg_h}{size_warn} LS_px={sh_px}"
+        f"decode={jpeg_w}×{jpeg_h}{size_warn} nj={nj} LS_px={sh_px}"
     )
 
 
@@ -250,6 +255,9 @@ def norm_to_jpeg_pixels(
         x = x * legacy_sx
         y = y * legacy_sy
     if video_space:
+        # Ya en píxeles del vídeo (algunos exports antiguos).
+        if max(abs(x), abs(y)) > 1.5:
+            return float(x), float(y)
         return x * jpeg_w, y * jpeg_h
     scale = min(imgsz / max(jpeg_w, 1), imgsz / max(jpeg_h, 1))
     pad_x = (imgsz - int(round(jpeg_w * scale))) // 2

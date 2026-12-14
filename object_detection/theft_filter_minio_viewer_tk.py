@@ -1070,7 +1070,13 @@ class TheftFilterMinioViewer:
                 )
             if chunk_id in self._clip_frames:
                 return True
-            clip = load_session(dest, only_chunk=chunk_id, video_sample_fps=None)
+            clip = load_session(
+                dest,
+                only_chunk=chunk_id,
+                video_sample_fps=None,
+                strip_pose_low_conf=False,
+                respect_valid_mask=False,
+            )
             self._clip_frames[chunk_id] = list(clip.frames)
             self._clip_export_fps[chunk_id] = float(clip.export_fps or 6.0)
             return bool(self._clip_frames[chunk_id])
@@ -1269,10 +1275,18 @@ class TheftFilterMinioViewer:
             pd = (getattr(fr, "pose_debug", None) or "").strip()
             if pd:
                 pose_dbg = f" · {pd}"
+        nj = 0
+        if fr.kpts is not None:
+            nj = sum(
+                1
+                for j in range(min(8, fr.kpts.shape[0]))
+                if np.isfinite(fr.kpts[j, :2]).all()
+            )
+        pose_nj = f" · pose_kp={nj}/8" if nj < 8 else ""
         self.video_pos_var.set(
             f"{cid} f{i + 1}/{len(frames)} · "
             f"t={t_chunk:.2f}s/{dur_chunk:.1f}s chunk · sesión {t_sess:.2f}s · "
-            f"{v}{har_bit} · {mode}{src_tag}{sync_dbg}{pose_dbg}"
+            f"{v}{har_bit} · {mode}{src_tag}{sync_dbg}{pose_nj}{pose_dbg}"
         )
 
     def _on_video_slider(self, value: str) -> None:
