@@ -54,6 +54,7 @@ from service.server import store_from_env  # noqa: E402
 from service.session_resolve import resolve_session_prefix  # noqa: E402
 
 _CHUNK_DIR = re.compile(r"^chunk_\d+$")
+_CHUNK_FIXED = re.compile(r"^chunk_(\d+)_fixed$")
 _ENV_FILE = ROOT / "service" / ".env"
 
 
@@ -81,6 +82,9 @@ def _list_chunk_ids(store, bucket: str, session_prefix: str) -> list[str]:
         first = key[len(base) :].split("/", 1)[0]
         if _CHUNK_DIR.match(first):
             found.add(first)
+        m = _CHUNK_FIXED.match(first)
+        if m:
+            found.add(f"chunk_{m.group(1)}")
     return sorted(found)
 
 

@@ -25,6 +25,17 @@ from hybrid_chunk_loader import (  # noqa: E402
     resolve_overlay_for_frame,
 )
 from kanvis_sync import _inference_imgsz, _load_playback_poses  # noqa: E402
+from handobj.io.chunk_resolve import (  # noqa: E402
+    discover_chunk_paths,
+    logical_chunk_id_from_dirname,
+)
+from handobj.io.pose_coords import (  # noqa: E402
+    SPACE_LEGACY,
+    SPACE_VIDEO,
+    legacy_prep_to_native_scale,
+    norm_to_jpeg_pixels,
+    pose_space_from_meta,
+)
 
 LS, RS, LE, RE, LW, RW, LH, RH = range(8)
 
@@ -59,10 +70,8 @@ def _chunk_sort(name: str) -> int:
 
 
 def discover_chunks(session_dir: Path) -> list[Path]:
-    return sorted(
-        [p for p in session_dir.iterdir() if p.is_dir() and p.name.startswith("chunk_")],
-        key=lambda p: _chunk_sort(p.name),
-    )
+    """Rutas resueltas; ``chunk_NNN_fixed`` sustituye a ``chunk_NNN`` si existe."""
+    return discover_chunk_paths(session_dir)
 
 
 def _user_sort_key(name: str) -> int:
@@ -296,22 +305,6 @@ def _chunk_dense(chunk_meta: dict, fm: dict | None) -> bool:
     return False
 
 
-def _norm_to_pixel(
-    xy: np.ndarray, w: int, h: int, *, video_space: bool, imgsz: int = 640
-) -> tuple[float, float] | None:
-    if not np.isfinite(xy).all():
-        return None
-    x, y = float(xy[0]), float(xy[1])
-    if video_space:
-        return x * w, y * h
-    scale = min(imgsz / max(w, 1), imgsz / max(h, 1))
-    pad_x = (imgsz - int(round(w * scale))) // 2
-    pad_y = (imgsz - int(round(h * scale))) // 2
-    px = x * imgsz
-    py = y * imgsz
-    return (px - pad_x) / max(scale, 1e-9), (py - pad_y) / max(scale, 1e-9)
-
-
 def _pose_row_to_kpts(
     row: np.ndarray,
     w: int,
@@ -320,6 +313,9 @@ def _pose_row_to_kpts(
     video_space: bool,
     imgsz: int = 640,
     conf_row: np.ndarray | None = None,
+    pose_space: str = SPACE_VIDEO,
+    legacy_sx: float = 1.0,
+    legacy_sy: float = 1.0,
 ) -> np.ndarray:
     out = np.full((8, 3), np.nan, dtype=np.float64)
     for j in range(min(8, len(row))):
@@ -332,7 +328,17 @@ def _pose_row_to_kpts(
             conf = float(p[2])
         else:
             conf = 1.0 if np.isfinite(p[:2]).all() else 0.0
-        pix = _norm_to_pixel(p[:2], w, h, video_space=video_space, imgsz=imgsz)
+        pix = norm_to_jpeg_pixels(
+            float(p[0]),
+            float(p[1]),
+            w,
+            h,
+            space=pose_space,
+            legacy_sx=legacy_sx,
+            legacy_sy=legacy_sy,
+            video_space=video_space,
+            imgsz=imgsz,
+        )
         if pix is None:
             continue
         out[j, 0], out[j, 1], out[j, 2] = pix[0], pix[1], conf
@@ -432,17 +438,20 @@ def load_session(
     clip_cache = _ClipVideoCache(session_dir / "clip_buffer.mp4")
 
     for chunk_dir in chunks:
+        logical_cid = logical_chunk_id_from_dirname(chunk_dir.name) or chunk_dir.name
         poses_path = chunk_dir / "poses_full.npy"
         if not poses_path.is_file():
             continue
         poses, chunk_conf = load_poses_array(poses_path)
-        dense_by_chunk[chunk_dir.name] = poses
+        dense_by_chunk[logical_cid] = poses
         manifest, fps, fm_root = _load_manifest(chunk_dir)
         export_fps = fps
         chunk_meta = _read_json(chunk_dir / "meta.json")
         if not isinstance(chunk_meta, dict):
             chunk_meta = {}
         dense = _chunk_dense(chunk_meta, fm_root if isinstance(fm_root, dict) else None)
+        fm_dict = fm_root if isinstance(fm_root, dict) else None
+        pose_space = pose_space_from_meta(chunk_meta, fm_dict)
         video_fps = float((fm_root or {}).get("video_fps") or 12.0)
         chunk_valid: np.ndarray | None = None
         vm_path = chunk_dir / "valid_mask.npy"
@@ -481,6 +490,11 @@ def load_session(
                 clip_cache=clip_cache,
             )
             video_space = coord_mode == "video"
+            lsx, lsy = legacy_prep_to_native_scale(
+                chunk_meta, fm_dict, jpeg_w=w, jpeg_h=h
+            )
+            if pose_space == SPACE_VIDEO:
+                lsx, lsy = 1.0, 1.0
             conf_row = None
             if chunk_conf is not None and 0 <= si < len(chunk_conf):
                 conf_row = chunk_conf[si]
@@ -491,6 +505,9 @@ def load_session(
                 video_space=video_space,
                 imgsz=imgsz,
                 conf_row=conf_row,
+                pose_space=pose_space,
+                legacy_sx=lsx,
+                legacy_sy=lsy,
             )
             if chunk_valid is not None and 0 <= si < len(chunk_valid) and not bool(
                 chunk_valid[si]
@@ -508,7 +525,7 @@ def load_session(
             frames_out.append(
                 FrameItem(
                     session_id=session_id,
-                    chunk_id=chunk_dir.name,
+                    chunk_id=logical_cid,
                     frame_idx_global=global_i,
                     ts_ms=ts_ms,
                     image_path=jpg,

@@ -9,9 +9,12 @@
     frames/*.jpg
     frames_meta.json
     meta.json
+  chunk_001_fixed/      # opcional: poses corregidas → sustituye chunk_001
   chunk_002/
     ...
 ```
+
+Si existe `chunk_NNN_fixed` con `poses_full.npy` + `frames/`, el loader y MinIO materialize usan **esa** carpeta pero el id lógico sigue siendo `chunk_NNN` (gRPC, visor, JSON).
 
 ## Pose layout (8 joints, not COCO-17)
 

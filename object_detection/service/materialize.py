@@ -85,16 +85,23 @@ def materialize_chunks(
     """Write ``dest/chunk_XXX/...`` plus optional session sidecars. Returns ``dest``."""
     dest.mkdir(parents=True, exist_ok=True)
     downloaded = 0
+    from handobj.io.chunk_resolve import minio_storage_chunk_prefix
+
+    sp = session_prefix.strip("/")
     for chunk_id in chunk_ids:
-        prefix = f"{session_prefix}/{chunk_id}"
+        storage_name = minio_storage_chunk_prefix(
+            sp, chunk_id, store=store, bucket=bucket
+        )
+        prefix = f"{sp}/{storage_name}"
         keys = store.list_prefix(bucket, prefix)
         if not keys:
             raise ChunkNotFound(chunk_id, bucket=bucket, session_prefix=session_prefix)
         for key in keys:
-            rel = key[len(session_prefix) :].lstrip("/")
-            if not rel.startswith(chunk_id + "/"):
+            rel = key[len(sp) :].lstrip("/")
+            if not rel.startswith(storage_name + "/"):
                 continue
-            target = dest / rel
+            tail = rel[len(storage_name) + 1 :]
+            target = dest / chunk_id / tail
             target.parent.mkdir(parents=True, exist_ok=True)
             payload = store.get(bucket, key)
             downloaded += len(payload)

@@ -47,8 +47,13 @@ def fetch_chunk_time_index(
     chunk_id: str,
 ) -> ChunkTimeIndex | None:
     """Solo frames_meta.json; no descarga frames/."""
+    from handobj.io.chunk_resolve import minio_storage_chunk_prefix
+
     prefix = session_prefix.strip("/")
-    meta_key = f"{prefix}/{chunk_id}/frames_meta.json"
+    storage = minio_storage_chunk_prefix(
+        prefix, chunk_id, store=store, bucket=bucket
+    )
+    meta_key = f"{prefix}/{storage}/frames_meta.json"
     if not store.exists(bucket, meta_key):
         return None
     raw = _read_json_bytes(store.get(bucket, meta_key))

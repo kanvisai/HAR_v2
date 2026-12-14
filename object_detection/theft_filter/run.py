@@ -11,29 +11,41 @@ from typing import Any
 
 from theft_filter.config import FilterConfig, filter_config_from_env
 from theft_filter.core import ApproachEvent, HarView, Obs, decide, gate_label
+from handobj.io.chunk_resolve import (
+    chunk_dir_usable,
+    logical_chunk_id_from_dirname,
+    resolve_chunk_dir as resolve_session_chunk,
+)
 from theft_filter.json_output import JsonDetail, apply_json_detail, json_detail_from_env
 
 
 def resolve_chunk_dir(path: Path) -> Path:
     path = path.expanduser().resolve()
-    if (path / "poses_full.npy").is_file() and (path / "frames").is_dir():
+    if chunk_dir_usable(path):
         return path
+    lid = logical_chunk_id_from_dirname(path.name)
+    if lid:
+        try:
+            return resolve_session_chunk(path.parent, lid)
+        except FileNotFoundError:
+            pass
     raise FileNotFoundError(
         f"{path} is not a chunk folder (expected frames/ and poses_full.npy)"
     )
 
 
 def sibling_next_chunk(chunk_dir: Path) -> Path | None:
-    match = re.search(r"(\d+)$", chunk_dir.name)
+    logical = logical_chunk_id_from_dirname(chunk_dir.name) or chunk_dir.name
+    match = re.search(r"(\d+)$", logical)
     if not match:
         return None
     nxt = int(match.group(1)) + 1
     width = len(match.group(1))
-    name = chunk_dir.name[: match.start(1)] + f"{nxt:0{width}d}"
-    cand = chunk_dir.parent / name
-    if (cand / "poses_full.npy").is_file() and (cand / "frames").is_dir():
-        return cand
-    return None
+    name = logical[: match.start(1)] + f"{nxt:0{width}d}"
+    try:
+        return resolve_session_chunk(chunk_dir.parent, name)
+    except FileNotFoundError:
+        return None
 
 
 def load_har_payload(chunk_dir: Path, har_json: Path | None) -> dict[str, Any]:

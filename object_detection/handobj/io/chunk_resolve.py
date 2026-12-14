@@ -1,0 +1,85 @@
+"""Prefiere chunk_NNN_fixed sobre chunk_NNN (poses corregidas C1)."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+_LOGICAL = re.compile(r"^chunk_\d+$")
+_FIXED = re.compile(r"^chunk_(\d+)_fixed$")
+
+
+def _chunk_sort(name: str) -> int:
+    m = re.search(r"(\d+)", name)
+    return int(m.group(1)) if m else 0
+
+
+def chunk_dir_usable(path: Path) -> bool:
+    return (
+        path.is_dir()
+        and (path / "poses_full.npy").is_file()
+        and (path / "frames").is_dir()
+    )
+
+
+def logical_chunk_id_from_dirname(dirname: str) -> str | None:
+    if _LOGICAL.match(dirname):
+        return dirname
+    m = _FIXED.match(dirname)
+    if m:
+        return f"chunk_{m.group(1)}"
+    return None
+
+
+def list_logical_chunk_ids(session_dir: Path) -> list[str]:
+    session_dir = session_dir.expanduser().resolve()
+    if not session_dir.is_dir():
+        return []
+    found: set[str] = set()
+    for p in session_dir.iterdir():
+        if not p.is_dir():
+            continue
+        lid = logical_chunk_id_from_dirname(p.name)
+        if lid:
+            found.add(lid)
+    return sorted(found, key=_chunk_sort)
+
+
+def resolve_chunk_dir(session_dir: Path, chunk_id: str) -> Path:
+    """
+    Ruta al material del chunk (lógico ``chunk_001``).
+    Usa ``chunk_001_fixed`` si existe y tiene poses+frames.
+    """
+    session_dir = session_dir.expanduser().resolve()
+    chunk_id = chunk_id.strip()
+    if not _LOGICAL.match(chunk_id):
+        raise ValueError(f"chunk_id inválido: {chunk_id!r}")
+    fixed = session_dir / f"{chunk_id}_fixed"
+    if chunk_dir_usable(fixed):
+        return fixed
+    base = session_dir / chunk_id
+    if chunk_dir_usable(base):
+        return base
+    raise FileNotFoundError(
+        f"no chunk usable for {chunk_id} under {session_dir} "
+        f"(expected {chunk_id}_fixed or {chunk_id} with poses_full.npy + frames/)"
+    )
+
+
+def discover_chunk_paths(session_dir: Path) -> list[Path]:
+    """Un path por chunk lógico, ya resuelto (_fixed si toca)."""
+    return [resolve_chunk_dir(session_dir, cid) for cid in list_logical_chunk_ids(session_dir)]
+
+
+def minio_storage_chunk_prefix(
+    session_prefix: str,
+    chunk_id: str,
+    *,
+    store,
+    bucket: str,
+) -> str:
+    """Nombre de carpeta en MinIO a descargar (puede ser chunk_001_fixed)."""
+    sp = session_prefix.strip("/")
+    fixed_poses = f"{sp}/{chunk_id}_fixed/poses_full.npy"
+    if store.exists(bucket, fixed_poses):
+        return f"{chunk_id}_fixed"
+    return chunk_id

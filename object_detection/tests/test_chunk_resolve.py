@@ -1,0 +1,44 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from handobj.io.chunk_resolve import (
+    list_logical_chunk_ids,
+    logical_chunk_id_from_dirname,
+    resolve_chunk_dir,
+)
+
+
+def _stub_chunk(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "poses_full.npy").write_bytes(b"")
+    (path / "frames").mkdir()
+    np.save(path / "poses_full.npy", np.zeros((1, 8, 2)))
+
+
+def test_prefers_fixed_over_base(tmp_path: Path):
+    base = tmp_path / "chunk_001"
+    fixed = tmp_path / "chunk_001_fixed"
+    _stub_chunk(base)
+    _stub_chunk(fixed)
+    got = resolve_chunk_dir(tmp_path, "chunk_001")
+    assert got == fixed
+
+
+def test_logical_ids_exclude_duplicate(tmp_path: Path):
+    _stub_chunk(tmp_path / "chunk_001")
+    _stub_chunk(tmp_path / "chunk_001_fixed")
+    _stub_chunk(tmp_path / "chunk_002")
+    assert list_logical_chunk_ids(tmp_path) == ["chunk_001", "chunk_002"]
+
+
+def test_only_fixed_lists_logical(tmp_path: Path):
+    _stub_chunk(tmp_path / "chunk_003_fixed")
+    assert list_logical_chunk_ids(tmp_path) == ["chunk_003"]
+    assert logical_chunk_id_from_dirname("chunk_003_fixed") == "chunk_003"
+
+
+def test_missing_raises(tmp_path: Path):
+    with pytest.raises(FileNotFoundError):
+        resolve_chunk_dir(tmp_path, "chunk_099")

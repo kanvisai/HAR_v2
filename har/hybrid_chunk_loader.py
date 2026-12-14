@@ -255,10 +255,18 @@ def _chunk_sort_key(name: str) -> int:
 def discover_chunk_dirs(session: Path) -> list[Path]:
     if not session.is_dir():
         return []
-    return sorted(
-        [p for p in session.iterdir() if p.is_dir() and p.name.startswith("chunk_")],
-        key=lambda p: _chunk_sort_key(p.name),
-    )
+    od = Path(__file__).resolve().parents[1] / "object_detection"
+    if str(od) not in sys.path:
+        sys.path.insert(0, str(od))
+    try:
+        from handobj.io.chunk_resolve import discover_chunk_paths
+
+        return discover_chunk_paths(session)
+    except Exception:
+        return sorted(
+            [p for p in session.iterdir() if p.is_dir() and p.name.startswith("chunk_")],
+            key=lambda p: _chunk_sort_key(p.name),
+        )
 
 
 class MultipleSessionsError(Exception):
