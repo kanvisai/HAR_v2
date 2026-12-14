@@ -51,6 +51,17 @@ def manifest_jpeg_size(entry: dict[str, Any]) -> tuple[int | None, int | None]:
         return None, None
 
 
+def pose_row_valid(row: np.ndarray, min_joints: int = 2) -> bool:
+    n = 0
+    for j in range(min(8, len(row))):
+        p = row[j]
+        if getattr(p, "ndim", 0) == 0:
+            continue
+        if np.isfinite(np.asarray(p, dtype=np.float64)[:2]).all():
+            n += 1
+    return n >= min_joints
+
+
 def select_pose_row_and_video_space(
     *,
     dense_jpeg: bool,
@@ -59,16 +70,30 @@ def select_pose_row_and_video_space(
     local_pose: np.ndarray,
     overlay_pose: np.ndarray,
     coord_mode: str,
-) -> tuple[np.ndarray, bool]:
+    pose_source: str = "chunk_npy",
+) -> tuple[np.ndarray, bool, str]:
     """
-  Una sola fila + modo para proyectar al JPEG decodificado.
-  Denso / video_normalized / _fixed: poses_full[source_index], × ancho/alto decode.
+    Fila + video_space para norm_to_jpeg_pixels.
+
+    C1 (video_normalized / *_fixed): poses_full[source_index] × decode WxH.
+    Legacy denso: conserva pista playback/merged del visor híbrido (como antes).
+    Legacy disperso: letterbox sobre overlay.
     """
-    if pose_space == SPACE_LEGACY and not dense_jpeg and not chunk_dir_name.endswith(
-        "_fixed"
-    ):
-        return overlay_pose, coord_mode == "video"
-    return local_pose, True
+    fixed = chunk_dir_name.endswith("_fixed")
+    video_norm = pose_space == SPACE_VIDEO or fixed
+
+    if video_norm:
+        row = local_pose
+        kind = "local"
+        if not pose_row_valid(row) and pose_row_valid(overlay_pose):
+            row, kind = overlay_pose, "overlay_fallback"
+        return row, True, kind
+
+    if pose_space == SPACE_LEGACY and not dense_jpeg:
+        return overlay_pose, coord_mode == "video", "overlay"
+
+    # Legacy + JPEG denso: misma fila que hybrid_chunk_loader (suele ser playback).
+    return overlay_pose, coord_mode == "video", pose_source
 
 
 def pose_row_to_kpts(

@@ -24,6 +24,11 @@ COLORS = {
 }
 
 
+# Mismos tonos que har/har_actions/draw.py (lab Kanvis).
+_SKELETON_BONE_BGR = (255, 210, 40)
+_SKELETON_JOINT_BGR = (255, 140, 0)
+
+
 def draw_skeleton(kpts: np.ndarray, frame: np.ndarray) -> None:
     edges = [(0, 2), (2, 4), (1, 3), (3, 5), (0, 1), (0, 6), (1, 7), (6, 7)]
     for a, b in edges:
@@ -31,14 +36,14 @@ def draw_skeleton(kpts: np.ndarray, frame: np.ndarray) -> None:
             continue
         p1 = (int(kpts[a, 0]), int(kpts[a, 1]))
         p2 = (int(kpts[b, 0]), int(kpts[b, 1]))
-        cv2.line(frame, p1, p2, (200, 200, 60), 2, cv2.LINE_AA)
+        cv2.line(frame, p1, p2, _SKELETON_BONE_BGR, 2, cv2.LINE_AA)
     for j in range(8):
         if np.isfinite(kpts[j, :2]).all():
             cv2.circle(
                 frame,
                 (int(kpts[j, 0]), int(kpts[j, 1])),
                 4,
-                (50, 120, 255),
+                _SKELETON_JOINT_BGR,
                 -1,
                 cv2.LINE_AA,
             )

@@ -59,7 +59,7 @@ def test_fixed_chunk_defaults_video_normalized():
 def test_dense_jpeg_uses_local_pose_not_merged_overlay():
     local = np.array([[0.5, 0.5, 1.0]])
     overlay = np.array([[0.9, 0.5, 1.0]])
-    row, vs = select_pose_row_and_video_space(
+    row, vs, kind = select_pose_row_and_video_space(
         dense_jpeg=True,
         pose_space=SPACE_VIDEO,
         chunk_dir_name="chunk_001_fixed",
@@ -69,3 +69,21 @@ def test_dense_jpeg_uses_local_pose_not_merged_overlay():
     )
     assert vs is True
     assert row is local
+    assert kind == "local"
+
+
+def test_legacy_dense_uses_overlay_track():
+    local = np.array([[np.nan, np.nan, 0.0]])
+    overlay = np.array([[0.5, 0.5, 1.0]])
+    row, vs, kind = select_pose_row_and_video_space(
+        dense_jpeg=True,
+        pose_space=SPACE_LEGACY,
+        chunk_dir_name="chunk_001",
+        local_pose=local,
+        overlay_pose=overlay,
+        coord_mode="video",
+        pose_source="playback",
+    )
+    assert row is overlay
+    assert vs is True
+    assert kind == "playback"

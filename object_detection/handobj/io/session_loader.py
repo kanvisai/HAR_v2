@@ -471,13 +471,14 @@ def load_session(
                 bgr=bgr,
                 clip_cache=clip_cache,
             )
-            proj_row, video_space = select_pose_row_and_video_space(
+            proj_row, video_space, proj_kind = select_pose_row_and_video_space(
                 dense_jpeg=dense,
                 pose_space=pose_space,
                 chunk_dir_name=storage_name,
                 local_pose=poses[si],
                 overlay_pose=overlay,
                 coord_mode=coord_mode,
+                pose_source=pose_source,
             )
             conf_row = None
             if chunk_conf is not None and 0 <= si < len(chunk_conf):
@@ -507,8 +508,9 @@ def load_session(
             if chunk_valid is not None and 0 <= si < len(chunk_valid) and not bool(
                 chunk_valid[si]
             ):
-                # Chunk row invalid: do not show merged/playback fallback (ghost skeleton).
-                kpts = np.full((8, 3), np.nan, dtype=np.float64)
+                # Fila chunk inválida: no inventar pose; sí permitir playback/merged ya elegido.
+                if proj_kind in ("local", "overlay_fallback") and pose_source == "chunk_npy":
+                    kpts = np.full((8, 3), np.nan, dtype=np.float64)
             bbox = person_bbox_from_kpts(kpts, w, h)
             ts_ms = frame_ts_ms(
                 entry,
