@@ -6,6 +6,7 @@ from pathlib import Path
 
 _LOGICAL = re.compile(r"^chunk_\d+$")
 _FIXED = re.compile(r"^chunk_(\d+)_fixed$")
+MINIO_SOURCE_MARKER = ".kanvis_minio_chunk_source"
 
 
 def _chunk_sort(name: str) -> int:
@@ -79,7 +80,23 @@ def minio_storage_chunk_prefix(
 ) -> str:
     """Nombre de carpeta en MinIO a descargar (puede ser chunk_001_fixed)."""
     sp = session_prefix.strip("/")
-    fixed_poses = f"{sp}/{chunk_id}_fixed/poses_full.npy"
+    fixed_name = f"{chunk_id}_fixed"
+    fixed_poses = f"{sp}/{fixed_name}/poses_full.npy"
     if store.exists(bucket, fixed_poses):
-        return f"{chunk_id}_fixed"
+        return fixed_name
+    listed = store.list_prefix(bucket, f"{sp}/{fixed_name}")
+    if any(f"/{fixed_name}/" in k or k.startswith(fixed_name + "/") for k in listed):
+        return fixed_name
     return chunk_id
+
+
+def read_materialized_source_marker(chunk_dir: Path) -> str | None:
+    p = chunk_dir / MINIO_SOURCE_MARKER
+    if not p.is_file():
+        return None
+    return p.read_text(encoding="utf-8").strip() or None
+
+
+def write_materialized_source_marker(chunk_dir: Path, storage_name: str) -> None:
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    (chunk_dir / MINIO_SOURCE_MARKER).write_text(storage_name.strip() + "\n", encoding="utf-8")

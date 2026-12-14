@@ -412,7 +412,11 @@ def load_session(
     session_id = session_dir.name
     chunks = discover_chunks(session_dir)
     if only_chunk:
-        chunks = [c for c in chunks if c.name == only_chunk]
+        chunks = [
+            c
+            for c in chunks
+            if (logical_chunk_id_from_dirname(c.name) or c.name) == only_chunk
+        ]
     if not chunks:
         if is_triton_clip_dir(session_dir):
             return load_triton_clip(

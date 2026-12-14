@@ -112,6 +112,9 @@ def materialize_chunks(
         frames = dest / chunk_id / "frames"
         if not poses.is_file() or not frames.is_dir():
             raise ChunkNotFound(chunk_id, bucket=bucket, session_prefix=session_prefix)
+        from handobj.io.chunk_resolve import write_materialized_source_marker
+
+        write_materialized_source_marker(dest / chunk_id, storage_name)
     for name in SESSION_SIDECARS:
         key = f"{session_prefix}/{name}"
         if not store.exists(bucket, key):

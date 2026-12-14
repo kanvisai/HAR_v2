@@ -44,6 +44,10 @@ from theft_filter.chunk_overlap import (  # noqa: E402
     session_overlap_pairs,
 )
 from theft_filter.json_output import viewer_json_digest  # noqa: E402
+from handobj.io.chunk_resolve import (  # noqa: E402
+    minio_storage_chunk_prefix,
+    read_materialized_source_marker,
+)
 from handobj.io.video_frames import VideoFrameReader  # noqa: E402
 from handobj.viz.lab_replay import _har_active, draw_lab_replay_frame  # noqa: E402
 from handobj.viz.overlay import OverlayDrawOptions  # noqa: E402
@@ -249,6 +253,7 @@ class TheftFilterMinioViewer:
         self._overlap_by_chunk: dict[str, OverlapPair] = {}
         self._overlap_pairs: list[OverlapPair] = []
         self._overlap_dedupe_lines: list[str] = []
+        self._chunk_minio_source: dict[str, str] = {}
         self._mat_root: Path | None = None
         self._clip_frames: dict[str, list] = {}
         self._clip_export_fps: dict[str, float] = {}
@@ -495,6 +500,8 @@ class TheftFilterMinioViewer:
         self._chunks = chunks
         self._results.clear()
         self._clip_frames.clear()
+        self._chunk_minio_source.clear()
+        self._mat_root = None
         self._video_chunk = ""
         self._video_index = 0
         for item in self.tree.get_children():
@@ -895,19 +902,38 @@ class TheftFilterMinioViewer:
         self._mat_worker = threading.Thread(target=_work, daemon=True)
         self._mat_worker.start()
 
+    def _minio_chunk_storage_name(self, chunk_id: str) -> str:
+        store = store_from_env()
+        bucket = self.var_bucket.get().strip()
+        storage = minio_storage_chunk_prefix(
+            self._session_prefix,
+            chunk_id,
+            store=store,
+            bucket=bucket,
+        )
+        self._chunk_minio_source[chunk_id] = storage
+        return storage
+
     def _ensure_chunk_on_disk(self, chunk_id: str, *, ui_errors: bool = True) -> bool:
-        if chunk_id in self._clip_frames:
-            return True
         if not self._session_prefix:
             return False
         try:
+            import shutil
+
             store = store_from_env()
             bucket = self.var_bucket.get().strip()
             if self._mat_root is None:
                 self._mat_root = Path(tempfile.mkdtemp(prefix="kanvis_lab_mat_"))
             dest = self._mat_root
-            poses = dest / chunk_id / "poses_full.npy"
-            if not poses.is_file():
+            chunk_local = dest / chunk_id
+            expected_storage = self._minio_chunk_storage_name(chunk_id)
+            cached = read_materialized_source_marker(chunk_local)
+            poses = chunk_local / "poses_full.npy"
+            need_dl = not poses.is_file() or cached != expected_storage
+            if need_dl:
+                self._clip_frames.pop(chunk_id, None)
+                if chunk_local.is_dir():
+                    shutil.rmtree(chunk_local)
                 materialize_chunks(
                     store,
                     bucket=bucket,
@@ -915,6 +941,8 @@ class TheftFilterMinioViewer:
                     chunk_ids=[chunk_id],
                     dest=dest,
                 )
+            if chunk_id in self._clip_frames:
+                return True
             clip = load_session(dest, only_chunk=chunk_id, video_sample_fps=None)
             self._clip_frames[chunk_id] = list(clip.frames)
             self._clip_export_fps[chunk_id] = float(clip.export_fps or 6.0)
@@ -951,7 +979,9 @@ class TheftFilterMinioViewer:
             mode = "solo pose (usa botón 2 para filtro y overlays)"
         else:
             mode = "sin lab_overlay — rebuild contenedor / git pull"
-        self.video_pos_var.set(f"{chunk_id} · {n} frames · {mode}")
+        src = self._chunk_minio_source.get(chunk_id, "")
+        src_tag = f" · MinIO:{src}" if src else ""
+        self.video_pos_var.set(f"{chunk_id} · {n} frames · {mode}{src_tag}")
         self._draw_video_frame()
 
     def _prepare_video_playback(self) -> bool:
@@ -1078,6 +1108,8 @@ class TheftFilterMinioViewer:
         ts_har = float(row.get("ts_s", t_sess))
         res = self._results.get(cid)
         v = (res.verdict if res else None) or "—"
+        src = self._chunk_minio_source.get(cid, "")
+        src_tag = f" MinIO:{src}" if src else ""
         mode = "HOI+HAR" if self._has_lab_overlay(cid) else "solo pose"
         har_bit = ""
         if res and res.har_approach is True:
@@ -1091,7 +1123,7 @@ class TheftFilterMinioViewer:
         self.video_pos_var.set(
             f"{cid} f{i + 1}/{len(frames)} · "
             f"t={t_chunk:.2f}s/{dur_chunk:.1f}s chunk · sesión {t_sess:.2f}s · "
-            f"{v}{har_bit} · {mode}"
+            f"{v}{har_bit} · {mode}{src_tag}"
         )
 
     def _on_video_slider(self, value: str) -> None:

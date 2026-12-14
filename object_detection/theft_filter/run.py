@@ -14,6 +14,7 @@ from theft_filter.core import ApproachEvent, HarView, Obs, decide, gate_label
 from handobj.io.chunk_resolve import (
     chunk_dir_usable,
     logical_chunk_id_from_dirname,
+    read_materialized_source_marker,
     resolve_chunk_dir as resolve_session_chunk,
 )
 from theft_filter.json_output import JsonDetail, apply_json_detail, json_detail_from_env
@@ -235,6 +236,7 @@ def run_chunk(
     cfg = cfg or filter_config_from_env()
     detail = json_detail if json_detail is not None else json_detail_from_env()
     chunk_dir = resolve_chunk_dir(chunk_dir)
+    logical_chunk = logical_chunk_id_from_dirname(chunk_dir.name) or chunk_dir.name
     from handobj.io.session_loader import load_session
     from handobj.judges import hoi_detr_judge
 
@@ -242,7 +244,9 @@ def run_chunk(
     session_dir = chunk_dir.parent
     try:
         t0 = time.perf_counter()
-        alarm_clip = load_session(session_dir, only_chunk=chunk_dir.name, video_sample_fps=None)
+        alarm_clip = load_session(
+            session_dir, only_chunk=logical_chunk, video_sample_fps=None
+        )
         load_session_s = time.perf_counter() - t0
     except Exception as exc:
         return _fail(chunk_dir.name, "input_invalid", str(exc), exit_code=10, json_detail=detail)
@@ -364,6 +368,11 @@ def run_chunk(
         "end_s": round(t1, 3),
         "frames": len(left),
     }
+    src_marker = read_materialized_source_marker(session_dir / logical_chunk)
+    if src_marker:
+        result["chunk_pose_source"] = src_marker
+    elif chunk_dir.name.endswith("_fixed"):
+        result["chunk_pose_source"] = chunk_dir.name
     hoi_infer_s = float(hoi_timing.get("infer_wall_s") or 0.0)
     result["timing"] = {
         "wall_s": round(wall_total, 3),

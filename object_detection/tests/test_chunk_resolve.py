@@ -8,13 +8,13 @@ from handobj.io.chunk_resolve import (
     logical_chunk_id_from_dirname,
     resolve_chunk_dir,
 )
+from handobj.io.session_loader import discover_chunks
 
 
 def _stub_chunk(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    (path / "poses_full.npy").write_bytes(b"")
     (path / "frames").mkdir()
-    np.save(path / "poses_full.npy", np.zeros((1, 8, 2)))
+    np.save(path / "poses_full.npy", np.zeros((2, 8, 2)))
 
 
 def test_prefers_fixed_over_base(tmp_path: Path):
@@ -42,3 +42,18 @@ def test_only_fixed_lists_logical(tmp_path: Path):
 def test_missing_raises(tmp_path: Path):
     with pytest.raises(FileNotFoundError):
         resolve_chunk_dir(tmp_path, "chunk_099")
+
+
+def test_only_chunk_filter_matches_fixed_dir(tmp_path: Path):
+    fixed = tmp_path / "chunk_001_fixed"
+    _stub_chunk(fixed)
+    paths = discover_chunks(tmp_path)
+    assert paths == [fixed]
+    logical = [logical_chunk_id_from_dirname(p.name) for p in paths]
+    assert logical == ["chunk_001"]
+    filtered = [
+        p
+        for p in paths
+        if (logical_chunk_id_from_dirname(p.name) or p.name) == "chunk_001"
+    ]
+    assert filtered == [fixed]
