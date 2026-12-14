@@ -199,6 +199,23 @@ def _har_tree_cell(res: ChunkResult) -> str:
     return "—"
 
 
+def _chunk_playback_times(
+    fr,
+    frames: list,
+    *,
+    export_fps: float,
+) -> tuple[float, float, float]:
+    """Segundos dentro del chunk, sesión absoluta, duración estimada del chunk."""
+    if not frames:
+        return 0.0, fr.ts_ms / 1000.0, 0.0
+    t0_ms = frames[0].ts_ms
+    t_sess = fr.ts_ms / 1000.0
+    t_chunk = max(0.0, (fr.ts_ms - t0_ms) / 1000.0)
+    slot = 1.0 / max(export_fps, 1e-6)
+    dur = max(slot, (frames[-1].ts_ms - t0_ms) / 1000.0 + slot)
+    return t_chunk, t_sess, dur
+
+
 class TheftFilterMinioViewer:
     def __init__(self, master: tk.Tk) -> None:
         self.master = master
@@ -212,6 +229,7 @@ class TheftFilterMinioViewer:
         self._results: dict[str, ChunkResult] = {}
         self._mat_root: Path | None = None
         self._clip_frames: dict[str, list] = {}
+        self._clip_export_fps: dict[str, float] = {}
         self._frame_reader = VideoFrameReader()
         self._video_chunk = ""
         self._video_index = 0
@@ -654,6 +672,7 @@ class TheftFilterMinioViewer:
                 )
             clip = load_session(dest, only_chunk=chunk_id, video_sample_fps=None)
             self._clip_frames[chunk_id] = list(clip.frames)
+            self._clip_export_fps[chunk_id] = float(clip.export_fps or 6.0)
             return bool(self._clip_frames[chunk_id])
         except Exception as exc:
             if ui_errors:
@@ -805,7 +824,10 @@ class TheftFilterMinioViewer:
             )
         self._photo = ImageTk.PhotoImage(pil)
         self.video_label.configure(image=self._photo, text="")
-        ts = row.get("ts_s", round(fr.ts_ms / 1000.0, 2))
+        fps = self._clip_export_fps.get(cid, 6.0)
+        t_chunk, t_sess, dur_chunk = _chunk_playback_times(fr, frames, export_fps=fps)
+        # HOI overlay / HAR events usan el mismo eje que el filtro (sesión).
+        ts_har = float(row.get("ts_s", t_sess))
         res = self._results.get(cid)
         v = (res.verdict if res else None) or "—"
         mode = "HOI+HAR" if self._has_lab_overlay(cid) else "solo pose"
@@ -814,12 +836,14 @@ class TheftFilterMinioViewer:
             har_bit = " · HAR body"
         elif res and res.har_approach is False:
             har_bit = " · sin HAR body"
-        active_har = _har_active(ts, har_ev) if har_ev else []
+        active_har = _har_active(ts_har, har_ev) if har_ev else []
         if active_har:
             parts = [f"{e.get('hand', '?')}→{e.get('where', 'body')}" for e in active_har]
             har_bit += f" · {' '.join(parts)}"
         self.video_pos_var.set(
-            f"{cid} f{i + 1}/{len(frames)} t={ts}s · {v}{har_bit} · {mode}"
+            f"{cid} f{i + 1}/{len(frames)} · "
+            f"t={t_chunk:.2f}s/{dur_chunk:.1f}s chunk · sesión {t_sess:.2f}s · "
+            f"{v}{har_bit} · {mode}"
         )
 
     def _on_video_slider(self, value: str) -> None:
