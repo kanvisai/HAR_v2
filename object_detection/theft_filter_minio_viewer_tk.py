@@ -1240,10 +1240,14 @@ class TheftFilterMinioViewer:
         if active_har:
             parts = [f"{e.get('hand', '?')}→{e.get('where', 'body')}" for e in active_har]
             har_bit += f" · {' '.join(parts)}"
+        sync_dbg = (
+            f" · sync poses_full[{fr.pose_index}] "
+            f"clip_f{fr.video_frame_index} ord{fr.order_in_chunk}"
+        )
         self.video_pos_var.set(
             f"{cid} f{i + 1}/{len(frames)} · "
             f"t={t_chunk:.2f}s/{dur_chunk:.1f}s chunk · sesión {t_sess:.2f}s · "
-            f"{v}{har_bit} · {mode}{src_tag}"
+            f"{v}{har_bit} · {mode}{src_tag}{sync_dbg}"
         )
 
     def _on_video_slider(self, value: str) -> None:
