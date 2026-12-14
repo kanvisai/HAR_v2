@@ -270,6 +270,8 @@ print_verify_report() {
   if [[ "$fail" -eq 0 ]]; then
     echo "Deploy correcto. gRPC en el host: 127.0.0.1:${PORT}"
     echo "  ./deploy.sh smoke <session_id> chunk_003"
+    echo "  ./run_theft_viewer_docker.sh [--build]   # visor Tk (DISPLAY en VNC)"
+    echo "  ./deploy.sh theft-viewer-client [--build]  # equivalente"
     return 0
   fi
   echo "$fail comprobación(es) fallida(s). Ver: ./deploy.sh logs" >&2
