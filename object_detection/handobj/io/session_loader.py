@@ -18,15 +18,24 @@ for p in (_HAR, _FRAMES):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 from pocket_filter.io import load_poses_array  # noqa: E402
+from hybrid_arm_signals import pose_pixel_kpts  # noqa: E402
 from hybrid_chunk_loader import (  # noqa: E402
+    _ClipVideoCache,
     jpeg_video_frame_index,
     pose_global_sequence_id,
+    resolve_overlay_for_frame,
 )
-from kanvis_sync import _inference_imgsz  # noqa: E402
+from kanvis_sync import _inference_imgsz, _load_playback_poses  # noqa: E402
 from handobj.io.chunk_resolve import (  # noqa: E402
     discover_chunk_paths,
     logical_chunk_id_from_dirname,
     read_materialized_source_marker,
+)
+from handobj.io.pose_coords import (  # noqa: E402
+    SPACE_VIDEO,
+    pose_projection_debug_line,
+    pose_row_to_kpts,
+    pose_space_from_meta_detailed,
 )
 
 
@@ -36,16 +45,13 @@ def _chunk_storage_name(chunk_dir: Path) -> str:
     if marked:
         return marked.strip()
     return chunk_dir.name
-from handobj.io.pose_coords import (  # noqa: E402
-    SPACE_LEGACY,
-    SPACE_VIDEO,
-    count_finite_kpts,
-    jpeg_uses_native_video_pixels,
-    kpts_lower_right_glitch,
-    pose_projection_debug_line,
-    pose_row_to_kpts,
-    pose_space_from_meta_detailed,
-)
+
+
+def _use_c1_explicit_video_projection(
+    pose_space: str, pose_space_explicit: bool
+) -> bool:
+    """Solo republicado C1 con meta explícita; el resto usa hybrid (playback/letterbox)."""
+    return pose_space_explicit and pose_space == SPACE_VIDEO
 
 LS, RS, LE, RE, LW, RW, LH, RH = range(8)
 
@@ -411,6 +417,12 @@ def load_session(
     global_i = 0
     seen_keys: set[tuple[str, str]] = set()
     imgsz = _inference_imgsz(session_dir)
+    playback, pb_valid = _load_playback_poses(session_dir)
+    merged: np.ndarray | None = None
+    merged_path = session_dir / "merged.npy"
+    if merged_path.is_file():
+        merged, _ = load_poses_array(merged_path)
+    clip_cache = _ClipVideoCache(session_dir / "clip_buffer.mp4")
 
     for chunk_dir in chunks:
         logical_cid = logical_chunk_id_from_dirname(chunk_dir.name) or chunk_dir.name
@@ -463,48 +475,45 @@ def load_session(
             si = int(np.clip(si, 0, len(poses) - 1))
             vi = jpeg_video_frame_index(chunk_meta, entry, video_fps=video_fps)
             pose_gi = pose_global_sequence_id(chunk_meta, si)
-            # C1 / filtro: cada JPEG del manifest ↔ poses_full[source_index] (sin playback/merged).
-            pose_source = "chunk_npy"
-            video_space = jpeg_uses_native_video_pixels(
-                pose_space, chunk_meta, fm_dict
-            )
-            projection = "video" if video_space else "letterbox"
-            coord_mode = projection
-            proj_row = poses[si]
-            conf_row = None
-            if chunk_conf is not None and 0 <= si < len(chunk_conf):
-                conf_row = chunk_conf[si]
-            kpts = pose_row_to_kpts(
-                proj_row,
-                w,
-                h,
-                pose_space=pose_space,
-                video_space=video_space,
-                chunk_meta=chunk_meta,
-                frames_meta_root=fm_dict,
-                imgsz=imgsz,
-                conf_row=conf_row,
-            )
-            if (
-                video_space
-                and not pose_space_explicit
-                and kpts_lower_right_glitch(kpts, w, h)
-            ):
-                kpts_lb = pose_row_to_kpts(
-                    proj_row,
+            if _use_c1_explicit_video_projection(pose_space, pose_space_explicit):
+                pose_source = "chunk_npy"
+                coord_mode = "video"
+                projection = "c1_video"
+                conf_row = (
+                    chunk_conf[si]
+                    if chunk_conf is not None and 0 <= si < len(chunk_conf)
+                    else None
+                )
+                kpts = pose_row_to_kpts(
+                    poses[si],
                     w,
                     h,
-                    pose_space=pose_space,
-                    video_space=False,
+                    pose_space=SPACE_VIDEO,
+                    video_space=True,
                     chunk_meta=chunk_meta,
                     frames_meta_root=fm_dict,
                     imgsz=imgsz,
                     conf_row=conf_row,
                 )
-                if count_finite_kpts(kpts_lb) >= count_finite_kpts(kpts):
-                    kpts = kpts_lb
-                    projection = "letterbox"
-                    coord_mode = "letterbox"
+            else:
+                overlay, pose_source, coord_mode = resolve_overlay_for_frame(
+                    local_pose=poses[si],
+                    playback=playback,
+                    pb_valid=pb_valid,
+                    merged=merged,
+                    jpeg_video_i=vi,
+                    pose_global_i=pose_gi,
+                    dense_jpeg=dense,
+                    chunk_kmeta=chunk_meta,
+                    bgr=bgr,
+                    clip_cache=clip_cache,
+                )
+                projection = f"hybrid_{coord_mode}"
+                kpts = pose_pixel_kpts(
+                    overlay, w, h, coord_mode=coord_mode, imgsz=imgsz
+                )
+                if kpts is None:
+                    kpts = np.full((8, 3), np.nan, dtype=np.float64)
             dbg = pose_projection_debug_line(
                 entry=entry,
                 pose_space=pose_space,
@@ -524,6 +533,7 @@ def load_session(
                 and chunk_valid is not None
                 and 0 <= si < len(chunk_valid)
                 and not bool(chunk_valid[si])
+                and pose_source == "chunk_npy"
             ):
                 kpts = np.full((8, 3), np.nan, dtype=np.float64)
             bbox = person_bbox_from_kpts(kpts, w, h)
@@ -551,6 +561,7 @@ def load_session(
             )
             global_i += 1
 
+    clip_cache.close()
     frames_out.sort(
         key=lambda f: (
             f.ts_ms,

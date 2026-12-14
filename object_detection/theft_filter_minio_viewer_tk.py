@@ -1070,13 +1070,7 @@ class TheftFilterMinioViewer:
                 )
             if chunk_id in self._clip_frames:
                 return True
-            clip = load_session(
-                dest,
-                only_chunk=chunk_id,
-                video_sample_fps=None,
-                strip_pose_low_conf=False,
-                respect_valid_mask=False,
-            )
+            clip = load_session(dest, only_chunk=chunk_id, video_sample_fps=None)
             self._clip_frames[chunk_id] = list(clip.frames)
             self._clip_export_fps[chunk_id] = float(clip.export_fps or 6.0)
             return bool(self._clip_frames[chunk_id])
