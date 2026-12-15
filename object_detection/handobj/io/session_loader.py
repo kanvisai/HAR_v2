@@ -37,8 +37,10 @@ from handobj.io.pose_coords import (  # noqa: E402
     pose_space_from_meta_detailed,
 )
 from handobj.io.pose_frame_link import (  # noqa: E402
+    link_jpeg_size,
     link_pose_row_index,
     link_pose_usable,
+    link_prep_size,
     load_pose_frame_link_by_file,
 )
 from handobj.io.pose_frame_overlay import (  # noqa: E402
@@ -454,6 +456,17 @@ def load_session(
             chunk_dir, chunk_meta
         )
         link_rule = str(link_header.get("projection_rule_id") or "")
+        link_prep = link_prep_size(link_header)
+        if link_prep is None and link_rule == "legacy_infer_xy_over_native_wh_v1":
+            try:
+                pw = float(chunk_meta.get("inference_prepare_max_width") or 0)
+                ph = float(chunk_meta.get("inference_prepare_max_height") or 0)
+            except (TypeError, ValueError):
+                pw, ph = 0.0, 0.0
+            if pw > 0 and ph > 0:
+                link_prep = (pw, ph)
+            else:
+                link_prep = (640.0, 360.0)
 
         for entry in sorted(manifest, key=lambda e: int(e.get("order", 0))):
             fname = entry.get("file")
@@ -470,6 +483,10 @@ def load_session(
             if bgr is None:
                 continue
             h, w = bgr.shape[:2]
+            link_row_early = link_by_file.get(str(fname))
+            link_size = link_jpeg_size(link_row_early)
+            if link_size is not None:
+                w, h = link_size
             manifest_si = int(
                 entry.get(
                     "source_index",
@@ -508,6 +525,8 @@ def load_session(
                 imgsz=imgsz,
                 conf_row=conf_row,
                 chunk_dir_name=storage_name,
+                projection_rule_id=link_rule,
+                prep_wh=link_prep,
             )
             coord_mode = projection.replace("manifest_", "").replace("c1_", "")
             if projection == "c1_video":

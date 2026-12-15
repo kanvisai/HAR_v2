@@ -252,6 +252,35 @@ def legacy_prep_norm_to_jpeg_px(
     return x_v * jpeg_w, y_v * jpeg_h
 
 
+def c1_legacy_infer_row_to_kpts(
+    row: np.ndarray,
+    jpeg_w: int,
+    jpeg_h: int,
+    prep_w: float,
+    prep_h: float,
+    *,
+    conf_row: np.ndarray | None = None,
+) -> np.ndarray:
+    """``legacy_infer_xy_over_native_wh_v1``: clip(x * jpeg / prep) y luego × jpeg."""
+    out = np.full((8, 3), np.nan, dtype=np.float64)
+    for j in range(min(8, len(row))):
+        p = row[j]
+        if getattr(p, "ndim", 0) == 0:
+            continue
+        x, y = float(p[0]), float(p[1])
+        pix = legacy_prep_norm_to_jpeg_px(x, y, jpeg_w, jpeg_h, prep_w, prep_h)
+        if pix is None:
+            continue
+        if conf_row is not None and j < len(conf_row) and np.isfinite(conf_row[j]):
+            conf = float(conf_row[j])
+        elif len(p) >= 3 and np.isfinite(p[2]):
+            conf = float(p[2])
+        else:
+            conf = 1.0
+        out[j, 0], out[j, 1], out[j, 2] = pix[0], pix[1], conf
+    return out
+
+
 def manifest_pose_row_to_kpts(
     row: np.ndarray,
     jpeg_w: int,
@@ -265,13 +294,10 @@ def manifest_pose_row_to_kpts(
     conf_row: np.ndarray | None = None,
     prep_scale: tuple[float, float] | None = None,
     chunk_dir_name: str = "",
+    projection_rule_id: str = "",
+    prep_wh: tuple[float, float] | None = None,
 ) -> tuple[np.ndarray, str, str]:
-    """
-    ``poses_full[source_index]`` → píxeles del JPEG.
-
-    Original piloto: ``x_v = clip(x * jpeg_w / prep_w)``, ``px = x_v * jpeg_w``.
-    ``_fixed`` o schema ``kanvis_pose_chunk_v1``: ``px = x * jpeg_w``.
-    """
+    """Proyecta ``poses_full[fila]`` con la regla del link, si viene."""
     _ = (
         pose_space,
         pose_space_explicit,
@@ -281,12 +307,27 @@ def manifest_pose_row_to_kpts(
         prep_scale,
         chunk_dir_name,
     )
-    # El .npy se trata como 0–1 del JPEG. La escala legacy (× jpeg/prep)
-    # manda el cuerpo a la esquina inferior derecha en esta sesión.
+    rule = (projection_rule_id or "").strip()
+    prep = prep_wh
+    if (
+        rule == "legacy_infer_xy_over_native_wh_v1"
+        and prep is not None
+        and prep[0] > 0
+        and prep[1] > 0
+    ):
+        kpts = c1_legacy_infer_row_to_kpts(
+            row,
+            jpeg_w,
+            jpeg_h,
+            prep[0],
+            prep[1],
+            conf_row=conf_row,
+        )
+        return kpts, "chunk_npy", rule
     kpts = c1_video_normalized_row_to_kpts(
         row, jpeg_w, jpeg_h, conf_row=conf_row
     )
-    return kpts, "chunk_npy", "video_x_jpeg"
+    return kpts, "chunk_npy", rule or "video_x_jpeg"
 
 
 def hybrid_pose_kpts_with_fallback(

@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_FILENAME = "pose_frame_link_v1.json"
+RULE_VIDEO_NORMALIZED_V1 = "video_normalized_v1"
+RULE_LEGACY_INFER_V1 = "legacy_infer_xy_over_native_wh_v1"
 
 
 def link_json_path(chunk_dir: Path, chunk_meta: dict[str, Any] | None) -> Path | None:
@@ -70,6 +72,19 @@ def link_pose_usable(row: dict[str, Any] | None) -> bool | None:
         except (TypeError, ValueError):
             return False
     return None
+
+
+def link_prep_size(header: dict[str, Any] | None) -> tuple[float, float] | None:
+    if not header:
+        return None
+    try:
+        w = float(header.get("prep_width") or 0)
+        h = float(header.get("prep_height") or 0)
+    except (TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    return w, h
 
 
 def link_jpeg_size(row: dict[str, Any] | None) -> tuple[int, int] | None:
