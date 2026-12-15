@@ -1,6 +1,7 @@
 from handobj.io.pose_coords import (
     SPACE_LEGACY,
     SPACE_VIDEO,
+    chunk_pose_needs_prep_scale,
     legacy_prep_to_native_scale,
     norm_to_jpeg_pixels,
     pose_space_from_meta,
@@ -74,6 +75,49 @@ def test_dense_jpeg_uses_local_pose_not_merged_overlay():
     assert vs is True
     assert row is local
     assert kind == "local"
+
+
+def test_half_scale_chunk_needs_prep_scale():
+    # Cifras legacy (~mitad): persona real en el centro queda en x,y < 0.5.
+    rows = []
+    for _ in range(10):
+        row = np.array(
+            [
+                [0.29, 0.31],
+                [0.35, 0.31],
+                [0.27, 0.38],
+                [0.36, 0.38],
+                [0.27, 0.45],
+                [0.36, 0.44],
+                [0.30, 0.45],
+                [0.33, 0.45],
+            ],
+            dtype=np.float64,
+        )
+        rows.append(row)
+    poses = np.stack(rows)
+    assert chunk_pose_needs_prep_scale(poses, sx=2.0, sy=2.0)
+
+
+def test_true_video_norm_does_not_scale():
+    rows = []
+    for _ in range(10):
+        row = np.array(
+            [
+                [0.46, 0.47],
+                [0.54, 0.47],
+                [0.45, 0.58],
+                [0.56, 0.58],
+                [0.45, 0.70],
+                [0.55, 0.70],
+                [0.48, 0.72],
+                [0.52, 0.72],
+            ],
+            dtype=np.float64,
+        )
+        rows.append(row)
+    poses = np.stack(rows)
+    assert not chunk_pose_needs_prep_scale(poses, sx=2.0, sy=2.0)
 
 
 def test_legacy_dense_uses_overlay_track():

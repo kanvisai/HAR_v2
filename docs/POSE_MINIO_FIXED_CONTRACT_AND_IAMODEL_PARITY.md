@@ -41,6 +41,10 @@ pose_coordinate_space: video_normalized
 
 Implementación: `c1_video_normalized_row_to_kpts()` en `object_detection/handobj/io/pose_coords.py`.
 
+### Escala de inferencia (consumidor, sin reescribir el `.npy`)
+
+En chunks reales las cifras a veces siguen siendo `x_infer / W_nativo` (equivale a la coord. de vídeo partida por ~2 cuando el prep es 640 y el JPEG es 1280). Multiplicar solo por el ancho del JPEG deja el esqueleto a media escala, fuera del cuerpo. `chunk_pose_needs_prep_scale()` lo detecta en el chunk (la mayoría de filas con torso, tras ×`W/W_prep`, sigue dentro de 0–1) y `load_session()` aplica esa escala solo entonces. Si las cifras ya son video 0–1, no se tocan.
+
 Chunks **sin** meta explícita → misma fila `poses_full[source_index]` con `pose_pixel_kpts` (**video** o **letterbox** según export denso). **No** usar `playback`/`merged` en el filtro/visor (evita desfase temporal mano adelantada).
 
 ## Prueba de un frame (separar datos C1 vs UI)

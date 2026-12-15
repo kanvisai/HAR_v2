@@ -32,6 +32,8 @@ from handobj.io.pose_coords import (  # noqa: E402
     choose_manifest_pose_index,
     c1_norm_suspect_wrong_space,
     c1_shoulder_norm,
+    chunk_pose_needs_prep_scale,
+    legacy_prep_to_native_scale,
     manifest_pose_row_to_kpts,
     pose_projection_debug_line,
     pose_space_from_meta_detailed,
@@ -40,6 +42,18 @@ from handobj.io.pose_frame_overlay import (  # noqa: E402
     load_pose_frame_overlay_by_file,
     overlay_pose_usable,
 )
+
+
+def _peek_jpeg_size(chunk_dir: Path) -> tuple[int, int]:
+    frames = chunk_dir / "frames"
+    if frames.is_dir():
+        sample = next(frames.glob("*.jpg"), None)
+        if sample is not None:
+            img = cv2.imread(str(sample))
+            if img is not None:
+                h, w = img.shape[:2]
+                return int(w), int(h)
+    return 1280, 720
 
 
 def _chunk_storage_name(chunk_dir: Path) -> str:
@@ -438,6 +452,13 @@ def load_session(
             chunk_meta, fm_dict, chunk_dir_name=storage_name
         )
         video_fps = float((fm_root or {}).get("video_fps") or 12.0)
+        jpeg_w, jpeg_h = _peek_jpeg_size(chunk_dir)
+        sx, sy = legacy_prep_to_native_scale(
+            chunk_meta, fm_dict, jpeg_w=jpeg_w, jpeg_h=jpeg_h
+        )
+        prep_scale: tuple[float, float] | None = None
+        if chunk_pose_needs_prep_scale(poses, sx=sx, sy=sy):
+            prep_scale = (sx, sy)
         chunk_valid: np.ndarray | None = None
         vm_path = chunk_dir / "valid_mask.npy"
         if vm_path.is_file():
@@ -491,6 +512,7 @@ def load_session(
                 frames_meta_root=fm_dict,
                 imgsz=imgsz,
                 conf_row=conf_row,
+                prep_scale=prep_scale,
             )
             coord_mode = projection.replace("manifest_", "").replace("c1_", "")
             if projection == "c1_video":

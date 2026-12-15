@@ -101,6 +101,73 @@ def count_finite_kpts(kpts: np.ndarray) -> int:
     )
 
 
+def chunk_pose_needs_prep_scale(
+    poses: np.ndarray,
+    *,
+    sx: float,
+    sy: float,
+    min_rows: int = 4,
+    majority: float = 0.8,
+) -> bool:
+    """
+    True si ``poses_full`` sigue en espacio legacy (≈ x_nativo/W * W_prep/W).
+
+    El JPEG denso es el frame completo, pero muchos ``.npy`` (también algunos
+    etiquetados ``video_normalized``) guardan la coord. de inferencia sin
+    multiplicar por ``W/W_prep`` (típico ×2 en 1280×720 vs prep 640×360).
+    Proyectar ``x * jpeg_w`` deja el esqueleto a media escala, lejos del cuerpo.
+    Si tras ×sx,×sy la mayoría de filas con torso visible sigue dentro de 0–1,
+    hay que escalar. Si las cifras ya son video 0–1, ×sx se sale y devolvemos False.
+    """
+    if sx <= 1.05 and sy <= 1.05:
+        return False
+    arr = np.asarray(poses, dtype=np.float64)
+    if arr.ndim != 3 or arr.shape[-1] < 2:
+        return False
+    ok = 0
+    half = 0
+    for row in arr:
+        xy = row[:, :2]
+        mask = np.isfinite(xy).all(axis=1)
+        pts = xy[mask]
+        if len(pts) < 3:
+            continue
+        ok += 1
+        span = max(
+            float(pts[:, 0].max() - pts[:, 0].min()),
+            float(pts[:, 1].max() - pts[:, 1].min()),
+        )
+        if (
+            span >= 0.08
+            and float(pts[:, 0].max()) < 0.55
+            and float(pts[:, 1].max()) < 0.55
+            and float(pts[:, 0].min()) >= -0.02
+            and float(pts[:, 1].min()) >= -0.02
+            and float(pts[:, 0].max()) * sx <= 1.02
+            and float(pts[:, 1].max()) * sy <= 1.02
+        ):
+            half += 1
+    if ok < min_rows:
+        return False
+    return (half / ok) >= majority
+
+
+def scale_pose_row_prep(row: np.ndarray, sx: float, sy: float) -> np.ndarray:
+    """Multiplica xy 0–1 por la escala prep→nativo. No toca filas ya en píxeles."""
+    out = np.array(row, dtype=np.float64, copy=True)
+    for j in range(min(8, len(out))):
+        p = out[j]
+        if getattr(p, "ndim", 0) == 0 or len(p) < 2:
+            continue
+        if not np.isfinite(p[:2]).all():
+            continue
+        if max(abs(float(p[0])), abs(float(p[1]))) > 1.5:
+            continue
+        p[0] = float(p[0]) * sx
+        p[1] = float(p[1]) * sy
+    return out
+
+
 def chunk_npy_coord_mode(
     pose_space: str,
     pose_space_explicit: bool,
@@ -126,24 +193,31 @@ def manifest_pose_row_to_kpts(
     frames_meta_root: dict[str, Any] | None,
     imgsz: int = 640,
     conf_row: np.ndarray | None = None,
+    prep_scale: tuple[float, float] | None = None,
 ) -> tuple[np.ndarray, str, str]:
     """
     Cada JPEG del manifest → poses_full[source_index] únicamente.
 
     Evita desfase temporal (playback en clip_f ≠ si).
+    ``prep_scale`` (sx, sy) corrige npy legacy sin tocar el archivo de C1.
     """
+    if prep_scale is not None:
+        row = scale_pose_row_prep(row, prep_scale[0], prep_scale[1])
     mode = chunk_npy_coord_mode(
         pose_space, pose_space_explicit, chunk_meta, frames_meta_root
     )
+    scale_tag = ""
+    if prep_scale is not None:
+        scale_tag = f"_prep×{prep_scale[0]:.2g}"
     if mode == "c1":
         kpts = c1_video_normalized_row_to_kpts(
             row, jpeg_w, jpeg_h, conf_row=conf_row
         )
-        return kpts, "chunk_npy", "c1_video"
+        return kpts, "chunk_npy", f"c1_video{scale_tag}"
     kpts, coord_out = hybrid_pose_kpts_with_fallback(
         row, jpeg_w, jpeg_h, coord_mode=mode, imgsz=imgsz
     )
-    return kpts, "chunk_npy", f"manifest_{coord_out}"
+    return kpts, "chunk_npy", f"manifest_{coord_out}{scale_tag}"
 
 
 def hybrid_pose_kpts_with_fallback(
