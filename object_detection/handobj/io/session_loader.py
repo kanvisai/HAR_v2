@@ -36,6 +36,10 @@ from handobj.io.pose_coords import (  # noqa: E402
     pose_projection_debug_line,
     pose_space_from_meta_detailed,
 )
+from handobj.io.pose_frame_overlay import (  # noqa: E402
+    load_pose_frame_overlay_by_file,
+    overlay_pose_usable,
+)
 
 
 def _chunk_storage_name(chunk_dir: Path) -> str:
@@ -438,6 +442,9 @@ def load_session(
         vm_path = chunk_dir / "valid_mask.npy"
         if vm_path.is_file():
             chunk_valid = np.load(vm_path)
+        _ov_header, overlay_by_file = load_pose_frame_overlay_by_file(
+            chunk_dir, chunk_meta
+        )
 
         for entry in sorted(manifest, key=lambda e: int(e.get("order", 0))):
             fname = entry.get("file")
@@ -520,6 +527,12 @@ def load_session(
                 and pi == manifest_si
             ):
                 kpts = np.full((8, 3), np.nan, dtype=np.float64)
+            ov_row = overlay_by_file.get(str(fname))
+            usable = overlay_pose_usable(ov_row)
+            if usable is False:
+                kpts = np.full((8, 3), np.nan, dtype=np.float64)
+                fk = ov_row.get("finite_kp_count") if ov_row else None
+                dbg = f"{dbg} overlay_v1 pose_usable=false finite_kp={fk}"
             bbox = person_bbox_from_kpts(kpts, w, h)
             ts_ms = frame_ts_ms(
                 entry,

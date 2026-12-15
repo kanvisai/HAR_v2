@@ -2,6 +2,23 @@
 
 Referencia operativa acordada con C1 para depurar desalineación esqueleto ↔ JPEG.
 
+## §1.2 `pose_frame_overlay_v1.json` (solo consumidor)
+
+Generado al republicar `chunk_NNN_fixed/` con `fix_session_chunk_pose_coords.py` (script C1 actualizado).
+
+| Campo | Uso |
+|-------|-----|
+| `meta.json` → `"pose_frame_overlay_v1": "pose_frame_overlay_v1.json"` | Ruta del sidecar |
+| Cabecera `order_is_jpeg_slot_not_pose_row: true` | `order` = slot JPEG denso; **no** fila de pose |
+| `overlay_consumer_only` / `inference_must_not_read: true` | Visor/diagnose sí; filtro inferencia **no** debe basar veredicto solo en este JSON |
+| Por frame: `file`, `order`, `source_index`, `finite_kp_count`, `valid_mask`, **`pose_usable`** | Si `pose_usable: false` → **sin overlay** (igual que `finite_kp < 2` en `poses_full[source_index]`) |
+
+**No** altera `poses_full.npy`. Mismo contrato de coords que `frames_meta` (proyección sigue en §3.1).
+
+Implementación HAR: `handobj/io/pose_frame_overlay.py`, aplicado en `load_session()` y `tools/diagnose_chunk_pose.py`.
+
+Piloto: re-ejecutar fix/republicación en la sesión para materializar el JSON en `_fixed`. Chunks solo export denso (sin fix) pueden no traer overlay hasta iteración C1.
+
 ## §3.1 Proyección consumidor (`video_normalized`)
 
 Cuando `meta.json` o `frames_meta.json` declaran **explícitamente**:

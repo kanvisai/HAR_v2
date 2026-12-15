@@ -34,6 +34,11 @@ from handobj.io.chunk_resolve import (  # noqa: E402
     read_materialized_source_marker,
     resolve_chunk_dir,
 )
+from handobj.io.pose_frame_overlay import (  # noqa: E402
+    load_pose_frame_overlay_by_file,
+    overlay_json_path,
+    overlay_pose_usable,
+)
 from handobj.io.pose_coords import (  # noqa: E402
     choose_manifest_pose_index,
     c1_shoulder_norm,
@@ -129,6 +134,30 @@ def diagnose_chunk_dir(chunk_dir: Path, *, frame: int = 0) -> int:
     print(f"pose_coordinate_space: {space!r}  meta_explicit={explicit}")
     print(f"meta pose_coordinate_space field: {meta.get('pose_coordinate_space')!r}")
     print(f"frames_source: {(fm_root or {}).get('frames_source')!r}")
+    ov_path = overlay_json_path(chunk_dir, meta)
+    if ov_path:
+        ov_header, ov_by_file = load_pose_frame_overlay_by_file(chunk_dir, meta)
+        ov_row = ov_by_file.get(str(fname))
+        print(f"pose_frame_overlay_v1: {ov_path.name}")
+        if ov_header.get("order_is_jpeg_slot_not_pose_row") is not None:
+            print(
+                "  header order_is_jpeg_slot_not_pose_row="
+                f"{ov_header.get('order_is_jpeg_slot_not_pose_row')!r}"
+            )
+        if ov_row:
+            print(
+                "  overlay frame: "
+                f"pose_usable={ov_row.get('pose_usable')!r} "
+                f"finite_kp_count={ov_row.get('finite_kp_count')!r} "
+                f"valid_mask={ov_row.get('valid_mask')!r} "
+                f"clip_t={ov_row.get('clip_time_seconds')!r}"
+            )
+            if overlay_pose_usable(ov_row) is False:
+                print(">>> overlay_v1 confirma pose_usable=false (sin overlay)")
+    else:
+        meta_ref = meta.get("pose_frame_overlay_v1")
+        if meta_ref:
+            print(f"meta pose_frame_overlay_v1={meta_ref!r} pero archivo ausente en chunk_dir")
     order = int(entry.get("order", si))
     order = int(np.clip(order, 0, len(poses) - 1))
     lo = poses[order][0] if order < len(poses) else np.array([np.nan, np.nan])
