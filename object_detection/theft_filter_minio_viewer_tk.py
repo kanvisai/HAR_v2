@@ -529,11 +529,11 @@ class TheftFilterMinioViewer:
         n = len(fixed_ids)
         if n == 0:
             self.var_pose_src.set(
-                "Poses MinIO: ningún chunk_*_fixed en bucket → se usa el export original"
+                "Poses MinIO: export original (chunk_NNN, sin *_fixed)"
             )
         elif n == len(self._chunks):
             self.var_pose_src.set(
-                f"Poses MinIO: los {n} chunks usan carpeta *_fixed (poses corregidas)"
+                f"Poses MinIO: los {n} chunks usan *_fixed (KANVIS_PREFER_FIXED o no hay original)"
             )
         else:
             sample = ", ".join(fixed_ids[:4])
@@ -563,10 +563,10 @@ class TheftFilterMinioViewer:
         storage = self._chunk_minio_source.get(chunk_id, "")
         if storage.endswith("_fixed"):
             return (
-                f"Datos pose: MinIO/{storage} (corregido; gRPC y vídeo usan esto, no {chunk_id})\n\n"
+                f"Datos pose: MinIO/{storage} (republicado; el original no está o KANVIS_PREFER_FIXED=1)\n\n"
             )
         if storage == chunk_id:
-            return f"Datos pose: MinIO/{chunk_id} (original; no hay {chunk_id}_fixed)\n\n"
+            return f"Datos pose: MinIO/{chunk_id} (export original, no *_fixed)\n\n"
         return ""
 
     def load_session(self) -> None:

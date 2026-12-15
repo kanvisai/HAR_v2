@@ -17,13 +17,15 @@ def _stub_chunk(path: Path) -> None:
     np.save(path / "poses_full.npy", np.zeros((2, 8, 2)))
 
 
-def test_prefers_fixed_over_base(tmp_path: Path):
+def test_prefers_original_over_fixed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("KANVIS_PREFER_FIXED", raising=False)
     base = tmp_path / "chunk_001"
     fixed = tmp_path / "chunk_001_fixed"
     _stub_chunk(base)
     _stub_chunk(fixed)
-    got = resolve_chunk_dir(tmp_path, "chunk_001")
-    assert got == fixed
+    assert resolve_chunk_dir(tmp_path, "chunk_001") == base
+    monkeypatch.setenv("KANVIS_PREFER_FIXED", "1")
+    assert resolve_chunk_dir(tmp_path, "chunk_001") == fixed
 
 
 def test_logical_ids_exclude_duplicate(tmp_path: Path):

@@ -1,6 +1,12 @@
-"""Prefiere chunk_NNN_fixed sobre chunk_NNN (poses corregidas C1)."""
+"""Elige la carpeta de pose de un chunk.
+
+Por defecto se usa ``chunk_NNN`` (export original). ``chunk_NNN_fixed`` solo
+si no hay original, o si ``KANVIS_PREFER_FIXED=1``. El remapeo de ``_fixed``
+en el piloto dejó el esqueleto fuera del cuerpo.
+"""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -45,24 +51,33 @@ def list_logical_chunk_ids(session_dir: Path) -> list[str]:
     return sorted(found, key=_chunk_sort)
 
 
+def prefer_fixed_chunk() -> bool:
+    return os.environ.get("KANVIS_PREFER_FIXED", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
 def resolve_chunk_dir(session_dir: Path, chunk_id: str) -> Path:
     """
     Ruta al material del chunk (lógico ``chunk_001``).
-    Usa ``chunk_001_fixed`` si existe y tiene poses+frames.
+
+    Original primero. ``_fixed`` si no hay original, o con ``KANVIS_PREFER_FIXED=1``.
     """
     session_dir = session_dir.expanduser().resolve()
     chunk_id = chunk_id.strip()
     if not _LOGICAL.match(chunk_id):
         raise ValueError(f"chunk_id inválido: {chunk_id!r}")
     fixed = session_dir / f"{chunk_id}_fixed"
-    if chunk_dir_usable(fixed):
-        return fixed
     base = session_dir / chunk_id
-    if chunk_dir_usable(base):
-        return base
+    order = (fixed, base) if prefer_fixed_chunk() else (base, fixed)
+    for candidate in order:
+        if chunk_dir_usable(candidate):
+            return candidate
     raise FileNotFoundError(
         f"no chunk usable for {chunk_id} under {session_dir} "
-        f"(expected {chunk_id}_fixed or {chunk_id} with poses_full.npy + frames/)"
+        f"(expected {chunk_id} or {chunk_id}_fixed with poses_full.npy + frames/)"
     )
 
 
@@ -78,14 +93,28 @@ def minio_storage_chunk_prefix(
     store,
     bucket: str,
 ) -> str:
-    """Nombre de carpeta en MinIO a descargar (puede ser chunk_001_fixed)."""
+    """Nombre de carpeta en MinIO. Original salvo ``KANVIS_PREFER_FIXED=1``."""
     sp = session_prefix.strip("/")
     fixed_name = f"{chunk_id}_fixed"
+    original_poses = f"{sp}/{chunk_id}/poses_full.npy"
     fixed_poses = f"{sp}/{fixed_name}/poses_full.npy"
-    if store.exists(bucket, fixed_poses):
+
+    def _has_fixed() -> bool:
+        if store.exists(bucket, fixed_poses):
+            return True
+        listed = store.list_prefix(bucket, f"{sp}/{fixed_name}")
+        return any(
+            f"/{fixed_name}/" in k or k.startswith(fixed_name + "/") for k in listed
+        )
+
+    if prefer_fixed_chunk() and _has_fixed():
         return fixed_name
-    listed = store.list_prefix(bucket, f"{sp}/{fixed_name}")
-    if any(f"/{fixed_name}/" in k or k.startswith(fixed_name + "/") for k in listed):
+    if store.exists(bucket, original_poses):
+        return chunk_id
+    listed_orig = store.list_prefix(bucket, f"{sp}/{chunk_id}/")
+    if listed_orig:
+        return chunk_id
+    if _has_fixed():
         return fixed_name
     return chunk_id
 
