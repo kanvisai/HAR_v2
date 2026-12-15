@@ -191,6 +191,67 @@ def chunk_npy_coord_mode(
     ) else "letterbox"
 
 
+def inference_prep_size(
+    chunk_meta: dict[str, Any],
+    frames_meta_root: dict[str, Any] | None,
+) -> tuple[float, float]:
+    """``inference_prepare_max_width/height``. Piloto sin campo: 640×360."""
+    prep_w = _f(chunk_meta, "inference_prepare_max_width")
+    prep_h = _f(chunk_meta, "inference_prepare_max_height")
+    if frames_meta_root:
+        if prep_w is None:
+            prep_w = _f(frames_meta_root, "inference_prepare_max_width")
+        if prep_h is None:
+            prep_h = _f(frames_meta_root, "inference_prepare_max_height")
+    if prep_w is None or prep_w <= 0:
+        prep_w = 640.0
+    if prep_h is None or prep_h <= 0:
+        prep_h = 360.0
+    return prep_w, prep_h
+
+
+def chunk_uses_direct_video_scale(
+    *,
+    chunk_dir_name: str,
+    pose_space: str,
+    pose_space_explicit: bool,
+    chunk_meta: dict[str, Any],
+    frames_meta_root: dict[str, Any] | None,
+) -> bool:
+    """
+    ``_fixed`` y el contrato ``kanvis_pose_chunk_v1`` ya están en 0–1 del JPEG.
+
+    El chunk original de la ventana piloto guarda ``x_prep/native_w`` aunque
+    el meta diga ``video_normalized``.
+    """
+    if chunk_dir_name.endswith("_fixed"):
+        return True
+    schema = chunk_meta.get("pose_coordinate_space_schema")
+    if schema is None and frames_meta_root:
+        schema = frames_meta_root.get("pose_coordinate_space_schema")
+    return bool(
+        pose_space_explicit
+        and pose_space == SPACE_VIDEO
+        and schema == SCHEMA_V1
+    )
+
+
+def legacy_prep_norm_to_jpeg_px(
+    x: float,
+    y: float,
+    jpeg_w: int,
+    jpeg_h: int,
+    prep_w: float,
+    prep_h: float,
+) -> tuple[float, float] | None:
+    """Fórmula C1 para el chunk original: ``x_prep/native`` → píxel del JPEG."""
+    if not np.isfinite((x, y)).all():
+        return None
+    x_v = min(1.0, max(0.0, float(x) * jpeg_w / prep_w))
+    y_v = min(1.0, max(0.0, float(y) * jpeg_h / prep_h))
+    return x_v * jpeg_w, y_v * jpeg_h
+
+
 def manifest_pose_row_to_kpts(
     row: np.ndarray,
     jpeg_w: int,
@@ -203,19 +264,46 @@ def manifest_pose_row_to_kpts(
     imgsz: int = 640,
     conf_row: np.ndarray | None = None,
     prep_scale: tuple[float, float] | None = None,
+    chunk_dir_name: str = "",
 ) -> tuple[np.ndarray, str, str]:
     """
-    Cada JPEG usa ``poses_full[source_index]``.
+    ``poses_full[source_index]`` → píxeles del JPEG.
 
-    El ``.npy`` está en 0–1 del fotograma. Se escala al JPEG decodificado
-    (en este pipeline 1280×720): ``px = x * ancho``, ``py = y * alto``.
-    Sin letterbox, sin ×2 y sin desplazar puntos a mano.
+    Original piloto: ``x_v = clip(x * jpeg_w / prep_w)``, ``px = x_v * jpeg_w``.
+    ``_fixed`` o schema ``kanvis_pose_chunk_v1``: ``px = x * jpeg_w``.
     """
-    _ = (pose_space, pose_space_explicit, chunk_meta, frames_meta_root, imgsz, prep_scale)
-    kpts = c1_video_normalized_row_to_kpts(
-        row, jpeg_w, jpeg_h, conf_row=conf_row
+    _ = (imgsz, prep_scale)
+    direct = chunk_uses_direct_video_scale(
+        chunk_dir_name=chunk_dir_name,
+        pose_space=pose_space,
+        pose_space_explicit=pose_space_explicit,
+        chunk_meta=chunk_meta,
+        frames_meta_root=frames_meta_root,
     )
-    return kpts, "chunk_npy", "video_1280x720"
+    if direct:
+        kpts = c1_video_normalized_row_to_kpts(
+            row, jpeg_w, jpeg_h, conf_row=conf_row
+        )
+        return kpts, "chunk_npy", "video_x_jpeg"
+    prep_w, prep_h = inference_prep_size(chunk_meta, frames_meta_root)
+    out = np.full((8, 3), np.nan, dtype=np.float64)
+    for j in range(min(8, len(row))):
+        p = row[j]
+        if getattr(p, "ndim", 0) == 0 or len(p) < 2:
+            continue
+        pix = legacy_prep_norm_to_jpeg_px(
+            float(p[0]), float(p[1]), jpeg_w, jpeg_h, prep_w, prep_h
+        )
+        if pix is None:
+            continue
+        if conf_row is not None and j < len(conf_row) and np.isfinite(conf_row[j]):
+            conf = float(conf_row[j])
+        elif len(p) >= 3 and np.isfinite(p[2]):
+            conf = float(p[2])
+        else:
+            conf = 1.0
+        out[j, 0], out[j, 1], out[j, 2] = pix[0], pix[1], conf
+    return out, "chunk_npy", f"legacy_prep_{int(prep_w)}x{int(prep_h)}"
 
 
 def hybrid_pose_kpts_with_fallback(

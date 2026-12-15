@@ -491,6 +491,7 @@ def load_session(
                 frames_meta_root=fm_dict,
                 imgsz=imgsz,
                 conf_row=conf_row,
+                chunk_dir_name=storage_name,
             )
             coord_mode = projection.replace("manifest_", "").replace("c1_", "")
             if projection == "c1_video":

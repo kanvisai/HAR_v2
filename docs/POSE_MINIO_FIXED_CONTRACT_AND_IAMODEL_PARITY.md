@@ -41,7 +41,16 @@ pose_coordinate_space: video_normalized
 
 Implementación: `c1_video_normalized_row_to_kpts()` en `object_detection/handobj/io/pose_coords.py`.
 
-El consumidor no desplaza keypoints. Con el `.npy` en 0–1 del fotograma (1280×720): `px = x * ancho`, `py = y * alto` del JPEG decodificado.
+Chunk **original** de la ventana piloto (aunque el meta diga `video_normalized` y no haya schema `kanvis_pose_chunk_v1`): el `.npy` es `x_prep/native_w`, `y_prep/native_h`. Con `prep` 640×360 si el meta no trae `inference_prepare_max_*`:
+
+```text
+x_v = clip(x * jpeg_w / prep_w, 0, 1)
+y_v = clip(y * jpeg_h / prep_h, 0, 1)
+px = x_v * jpeg_w
+py = y_v * jpeg_h
+```
+
+`chunk_*_fixed` o schema `kanvis_pose_chunk_v1`: `px = x * jpeg_w`, `py = y * jpeg_h`. Sin letterbox y sin offset en píxeles.
 
 Chunks **sin** meta explícita → misma fila `poses_full[source_index]` con `pose_pixel_kpts` (**video** o **letterbox** según export denso). **No** usar `playback`/`merged` en el filtro/visor (evita desfase temporal mano adelantada).
 

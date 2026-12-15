@@ -181,7 +181,6 @@ def diagnose_chunk_dir(chunk_dir: Path, *, frame: int = 0) -> int:
                 "revisar fix_session_chunk_pose_coords.py --force o republicación C1"
             )
     imgsz = _inference_imgsz(session_dir)
-    print(f"proyección: px = x_norm * {w}, py = y_norm * {h}")
     kpts, source, mode_out = manifest_pose_row_to_kpts(
         poses[si],
         w,
@@ -191,7 +190,9 @@ def diagnose_chunk_dir(chunk_dir: Path, *, frame: int = 0) -> int:
         chunk_meta=meta,
         frames_meta_root=fm_root,
         imgsz=imgsz,
+        chunk_dir_name=storage,
     )
+    print(f"proyección [{mode_out}] sobre JPEG {w}×{h}")
     row_si = poses[si]
     kv = pose_pixel_kpts(row_si, w, h, coord_mode="video", imgsz=imgsz)
     kl = pose_pixel_kpts(row_si, w, h, coord_mode="letterbox", imgsz=imgsz)
