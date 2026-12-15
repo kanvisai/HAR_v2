@@ -75,7 +75,16 @@ def print_htb_sync_report(
     modes = Counter(s.coord_mode for s in slots)
     has_pb = any(s.pose_source == "playback" for s in slots)
     pb_pct = 100.0 * sources.get("playback", 0) / max(n, 1)
-    pixel_ok = sources.get("playback", 0) and aligned >= n * 0.85
+    chunk_only = session.pose_policy == "chunk_only"
+    chunk_n = sources.get("chunk_npy", 0)
+    if chunk_only:
+        pixel_ok = n > 0 and chunk_n >= n * 0.85
+        reliable = "SI (poses_full del chunk)" if pixel_ok else "NO — algún slot no usa poses_full"
+    else:
+        pixel_ok = bool(sources.get("playback", 0)) and aligned >= n * 0.85
+        reliable = (
+            "SI (mayoria playback+sync)" if pixel_ok else "NO — revisar desfase / chunk_npy"
+        )
 
     sep = "=" * 72
     print(sep, flush=True)
@@ -96,7 +105,7 @@ def print_htb_sync_report(
         f"dense JPEG chunks: {dense_n}/{n} slots",
         flush=True,
     )
-    if dense_n and sparse_ok < n:
+    if dense_n and sparse_ok < n and not chunk_only:
         print(
             "  Nota: en export denso chunk_002+ suele verse f96!=seq85; "
             "no implica desfase visual si pose=playback/merged(video).",
@@ -104,17 +113,13 @@ def print_htb_sync_report(
         )
     print(f"  pose_source: {dict(sources)}", flush=True)
     print(f"  coord_mode:  {dict(modes)}", flush=True)
-    print(
-        f"  ROI imagen + esqueleto fiables: "
-        f"{'SI (mayoria playback+sync)' if pixel_ok else 'NO — revisar desfase / chunk_npy'}",
-        flush=True,
-    )
-    if not has_pb:
+    print(f"  ROI imagen + esqueleto fiables: {reliable}", flush=True)
+    if not chunk_only and not has_pb:
         print(
             "  AVISO: sin playback en ningún slot (falta playback_poses.json?).",
             flush=True,
         )
-    elif pb_pct < 50:
+    elif not chunk_only and pb_pct < 50:
         print(
             f"  AVISO: solo {pb_pct:.0f}% slots usan playback; resto letterbox chunk.",
             flush=True,

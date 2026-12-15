@@ -141,14 +141,24 @@ def jpeg_video_frame_index(
     *,
     video_fps: float,
 ) -> int:
-    """Índice del frame en clip_buffer al que apunta el JPEG exportado."""
-    si = int(entry.get("source_index", entry.get("order", 0)))
-    dense_min = chunk_meta.get("dense_slice_index_min")
-    if dense_min is not None and chunk_meta.get("frames_uploaded_from_clip_dense"):
-        return int(dense_min) + si
+    """Índice del frame en clip_buffer al que apunta el JPEG exportado.
+
+    ``source_index`` es la fila de pose (~12 Hz), no un frame de vídeo.
+    No se suma a ``dense_slice_index_min``.
+    """
+    clip_fi = entry.get("clip_video_frame_index")
+    if clip_fi is not None:
+        try:
+            return int(clip_fi)
+        except (TypeError, ValueError):
+            pass
     clip_t = entry.get("clip_time_seconds")
     if clip_t is not None:
-        return int(round(float(clip_t) * max(video_fps, 1e-6)))
+        try:
+            return int(round(float(clip_t) * max(float(video_fps), 1e-6)))
+        except (TypeError, ValueError):
+            pass
+    si = int(entry.get("source_index", entry.get("order", 0)))
     base = int((chunk_meta.get("temporal_meta") or {}).get("first_sequence_id") or 0)
     if base == 0:
         return si
@@ -170,10 +180,15 @@ def _overlay_pose(
     jpeg_video_i: int,
     pose_global_i: int,
     dense_jpeg: bool = False,
-    use_video_track: bool = True,
+    use_video_track: bool = False,
+    allow_session_tracks: bool = False,
 ) -> tuple[np.ndarray, str]:
-    """Elige fila de pose para dibujar sobre el JPEG."""
-    if dense_jpeg and use_video_track:
+    """Elige fila de pose para dibujar sobre el JPEG.
+
+    ``chunk_only`` deja ``allow_session_tracks`` en falso: solo ``poses_full``.
+    playback/merged solo si la política es híbrida y el JPEG coincide con el clip.
+    """
+    if allow_session_tracks and dense_jpeg and use_video_track:
         if playback is not None and 0 <= jpeg_video_i < len(playback):
             p = playback[jpeg_video_i]
             if count_valid_joints(p) >= 2:
@@ -184,7 +199,11 @@ def _overlay_pose(
                 return p, "merged"
     if count_valid_joints(local_pose) >= 2:
         return local_pose, "chunk_npy"
-    if merged is not None and 0 <= pose_global_i < len(merged):
+    if (
+        allow_session_tracks
+        and merged is not None
+        and 0 <= pose_global_i < len(merged)
+    ):
         p = merged[pose_global_i]
         if count_valid_joints(p) >= 2:
             return p, "merged"
@@ -203,12 +222,13 @@ def resolve_overlay_for_frame(
     chunk_kmeta: dict,
     bgr: np.ndarray,
     clip_cache: _ClipVideoCache | None,
+    allow_session_tracks: bool = False,
 ) -> tuple[np.ndarray, str, str]:
     use_video_track = False
-    if dense_jpeg:
+    if allow_session_tracks and dense_jpeg:
         clip_bgr = clip_cache.frame(jpeg_video_i) if clip_cache else None
         match = jpeg_matches_clip_buffer(bgr, clip_bgr)
-        use_video_track = match is not False
+        use_video_track = match is True
     overlay, pose_source = _overlay_pose(
         local_pose=local_pose,
         playback=playback,
@@ -218,6 +238,7 @@ def resolve_overlay_for_frame(
         pose_global_i=pose_global_i,
         dense_jpeg=dense_jpeg,
         use_video_track=use_video_track,
+        allow_session_tracks=allow_session_tracks,
     )
     materialized = bool(chunk_kmeta.get("materialized_from_dense"))
     coord_mode = overlay_coord_mode(
@@ -429,11 +450,13 @@ class HybridChunkSession:
 
             chunk_meta = chunk_dir / "frames_meta.json"
             fps = fps_default
+            video_fps_clip = fps_default
             if chunk_meta.is_file():
                 try:
                     fm_data = json.loads(chunk_meta.read_text())
                     fps = float(fm_data.get("process_fps") or fps)
                     timeline_fps = float(fm_data.get("export_fps") or timeline_fps)
+                    video_fps_clip = float(fm_data.get("video_fps") or fps)
                 except (json.JSONDecodeError, KeyError, TypeError, ValueError):
                     pass
 
@@ -463,7 +486,9 @@ class HybridChunkSession:
                     continue
                 si = int(entry.get("source_index", entry.get("order", 0)))
                 si = int(np.clip(si, 0, len(poses) - 1))
-                jpeg_vi = jpeg_video_frame_index(chunk_kmeta, entry, video_fps=fps)
+                jpeg_vi = jpeg_video_frame_index(
+                    chunk_kmeta, entry, video_fps=video_fps_clip
+                )
                 pose_gi = pose_global_sequence_id(chunk_kmeta, si)
                 sparse_seq_match = jpeg_vi == pose_gi
                 bgr = cv2.imread(str(jpg))
@@ -481,8 +506,11 @@ class HybridChunkSession:
                     chunk_kmeta=chunk_kmeta,
                     bgr=bgr,
                     clip_cache=clip_cache,
+                    allow_session_tracks=use_session,
                 )
-                if dense_jpeg:
+                if not use_session:
+                    aligned = pose_source == "chunk_npy"
+                elif dense_jpeg:
                     aligned = pose_source in ("playback", "merged") and (
                         coord_mode == "video"
                     )
