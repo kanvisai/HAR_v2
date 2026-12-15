@@ -8,10 +8,12 @@ from handobj.io.chunk_resolve import (
     is_span_chunk_id,
     list_logical_chunk_ids,
     logical_chunk_id_from_dirname,
+    minio_storage_chunk_prefix,
     resolve_chunk_dir,
     sequence_chunk_ids,
     span_chunk_id,
 )
+from service.store import DirStore
 from service.materialize import next_chunk_name, validate_chunk_id
 from handobj.io.session_loader import discover_chunks
 
@@ -94,6 +96,22 @@ def test_object_keys_collapse_span_fixed():
         "chunk_001_002",
         "chunk_002",
     ]
+
+
+def test_minio_span_prefers_fixed_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("KANVIS_PREFER_ORIGINAL", raising=False)
+    bucket = "kanvis-chunks"
+    prefix = "sessions/demo"
+    for name in ("chunk_001_002", "chunk_001_002_fixed"):
+        frames = tmp_path / bucket / prefix / name / "frames"
+        frames.mkdir(parents=True)
+        (frames / "frame_000.jpg").write_bytes(b"jpg")
+        (tmp_path / bucket / prefix / name / "poses_full.npy").write_bytes(b"npy")
+    store = DirStore(tmp_path)
+    assert (
+        minio_storage_chunk_prefix(prefix, "chunk_001_002", store=store, bucket=bucket)
+        == "chunk_001_002_fixed"
+    )
 
 
 def test_validate_span_chunk_id():

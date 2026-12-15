@@ -595,7 +595,7 @@ class TheftFilterMinioViewer:
         self.summary_txt.delete("1.0", tk.END)
         threading.Thread(
             target=self._fetch_overlap_meta_bg,
-            args=(bucket, prefix, chunks),
+            args=(bucket, prefix, sequence_chunk_ids(chunks)),
             daemon=True,
         ).start()
         threading.Thread(
@@ -873,6 +873,17 @@ class TheftFilterMinioViewer:
                 return p
         return self._overlap_by_chunk.get(a)
 
+    def _span_folder_id(self, pair: OverlapPair) -> str | None:
+        span = span_chunk_id(pair.chunk_id, pair.next_chunk_id)
+        if span and span in self._chunks:
+            return span
+        return None
+
+    def _arm_chunk_from_start(self, chunk_id: str) -> None:
+        """Al cambiar de chunk, el primer JPEG es el frame 0 de esa carpeta."""
+        if chunk_id != self._video_chunk:
+            self._video_index = 0
+
     def _on_select(self, _event=None) -> None:
         sel = self.tree.selection()
         if not sel:
@@ -880,10 +891,21 @@ class TheftFilterMinioViewer:
         iid = sel[0]
         pair = self._pair_for_iid(iid)
         if pair is not None:
+            span = self._span_folder_id(pair)
+            if span:
+                self._arm_chunk_from_start(span)
+                res = self._results.get(span)
+                if res:
+                    self._show_result(res)
+                else:
+                    self._show_overlap_result(pair)
+                self._request_video_load(span, auto_show=True)
+                return
             self._show_overlap_result(pair)
             self._request_overlap_video(pair)
             return
         cid = iid
+        self._arm_chunk_from_start(cid)
         res = self._results.get(cid)
         if res:
             self._show_result(res)
@@ -940,6 +962,11 @@ class TheftFilterMinioViewer:
         if parsed:
             pair = self._pair_for_iid(sel[0])
             if pair is not None:
+                span = self._span_folder_id(pair)
+                if span:
+                    self._arm_chunk_from_start(span)
+                    self._request_video_load(span, auto_show=True)
+                    return
                 self._show_overlap_result(pair)
                 self._request_overlap_video(pair)
             return
@@ -1045,6 +1072,11 @@ class TheftFilterMinioViewer:
         self._mat_worker.start()
 
     def _request_overlap_video(self, pair: OverlapPair) -> None:
+        span = self._span_folder_id(pair)
+        if span:
+            self._arm_chunk_from_start(span)
+            self._request_video_load(span, auto_show=True)
+            return
         a, b = pair.chunk_id, pair.next_chunk_id
         if a in self._clip_frames and b in self._clip_frames:
             self._activate_overlap_video(pair)
@@ -1189,6 +1221,8 @@ class TheftFilterMinioViewer:
                 text="Pulsa «Cargar vídeo (MinIO)» tras ejecutar el filtro.",
             )
             return
+        if chunk_id != self._video_chunk:
+            self._video_index = 0
         self._video_chunk = chunk_id
         n = len(frames)
         self.video_slider.configure(to=max(0, n - 1))
@@ -1387,6 +1421,8 @@ class TheftFilterMinioViewer:
             src = self._chunk_minio_source.get(cid, "")
             src_tag = f" MinIO:{src}" if src else ""
             mode = "HOI+HAR" if self._has_lab_overlay(cid) else "solo pose"
+        jpg_name = Path(fr.image_path).name
+        src_tag = f"{src_tag} · {jpg_name}"
         har_bit = ""
         if res and res.har_approach is True:
             har_bit = " · HAR body"
