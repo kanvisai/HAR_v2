@@ -3,6 +3,7 @@ from handobj.io.pose_coords import (
     SPACE_VIDEO,
     chunk_pose_needs_prep_scale,
     legacy_prep_to_native_scale,
+    manifest_pose_row_to_kpts,
     norm_to_jpeg_pixels,
     pose_space_from_meta,
     select_pose_row_and_video_space,
@@ -97,6 +98,35 @@ def test_half_scale_chunk_needs_prep_scale():
         rows.append(row)
     poses = np.stack(rows)
     assert chunk_pose_needs_prep_scale(poses, sx=2.0, sy=2.0)
+
+
+def test_lower_right_glitch_undoes_double_scale():
+    # Persona centrada guardada ya ×2 (0.42→0.84): x*W la manda a la esquina.
+    row = np.array(
+        [
+            [0.84, 0.86],
+            [0.90, 0.86],
+            [0.82, 0.92],
+            [0.92, 0.92],
+            [0.82, 0.96],
+            [0.90, 0.96],
+            [0.84, 0.98],
+            [0.88, 0.98],
+        ],
+        dtype=np.float64,
+    )
+    kpts, _, tag = manifest_pose_row_to_kpts(
+        row,
+        1280,
+        720,
+        pose_space=SPACE_VIDEO,
+        pose_space_explicit=True,
+        chunk_meta={},
+        frames_meta_root=None,
+    )
+    assert "undo" in tag
+    assert abs(float(kpts[0, 0]) - 0.42 * 1280) < 2
+    assert abs(float(kpts[0, 1]) - 0.43 * 720) < 2
 
 
 def test_true_video_norm_does_not_scale():

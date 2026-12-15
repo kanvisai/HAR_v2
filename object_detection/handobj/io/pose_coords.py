@@ -152,8 +152,14 @@ def chunk_pose_needs_prep_scale(
     return (half / ok) >= majority
 
 
-def scale_pose_row_prep(row: np.ndarray, sx: float, sy: float) -> np.ndarray:
-    """Multiplica xy 0–1 por la escala prep→nativo. No toca filas ya en píxeles."""
+def scale_pose_row_prep(
+    row: np.ndarray,
+    sx: float,
+    sy: float,
+    *,
+    only_unit_interval: bool = True,
+) -> np.ndarray:
+    """Multiplica xy por la escala prep→nativo. No toca filas ya en píxeles."""
     out = np.array(row, dtype=np.float64, copy=True)
     for j in range(min(8, len(out))):
         p = out[j]
@@ -161,7 +167,10 @@ def scale_pose_row_prep(row: np.ndarray, sx: float, sy: float) -> np.ndarray:
             continue
         if not np.isfinite(p[:2]).all():
             continue
-        if max(abs(float(p[0])), abs(float(p[1]))) > 1.5:
+        ax = max(abs(float(p[0])), abs(float(p[1])))
+        if only_unit_interval and ax > 1.5:
+            continue
+        if ax > 50:
             continue
         p[0] = float(p[0]) * sx
         p[1] = float(p[1]) * sy
@@ -201,6 +210,7 @@ def manifest_pose_row_to_kpts(
     Evita desfase temporal (playback en clip_f ≠ si).
     ``prep_scale`` (sx, sy) corrige npy legacy sin tocar el archivo de C1.
     """
+    original = row
     if prep_scale is not None:
         row = scale_pose_row_prep(row, prep_scale[0], prep_scale[1])
     mode = chunk_npy_coord_mode(
@@ -213,11 +223,30 @@ def manifest_pose_row_to_kpts(
         kpts = c1_video_normalized_row_to_kpts(
             row, jpeg_w, jpeg_h, conf_row=conf_row
         )
-        return kpts, "chunk_npy", f"c1_video{scale_tag}"
-    kpts, coord_out = hybrid_pose_kpts_with_fallback(
-        row, jpeg_w, jpeg_h, coord_mode=mode, imgsz=imgsz
+        tag = f"c1_video{scale_tag}"
+    else:
+        kpts, coord_out = hybrid_pose_kpts_with_fallback(
+            row, jpeg_w, jpeg_h, coord_mode=mode, imgsz=imgsz
+        )
+        tag = f"manifest_{coord_out}{scale_tag}"
+    if not kpts_lower_right_glitch(kpts, jpeg_w, jpeg_h):
+        return kpts, "chunk_npy", tag
+    sx, sy = prep_scale or legacy_prep_to_native_scale(
+        chunk_meta, frames_meta_root, jpeg_w=jpeg_w, jpeg_h=jpeg_h
     )
-    return kpts, "chunk_npy", f"manifest_{coord_out}{scale_tag}"
+    if sx <= 1.05 and sy <= 1.05:
+        return kpts, "chunk_npy", tag
+    # Esquina inferior derecha: las cifras vienen ~×(W/W_prep) de más
+    # (meta video_normalized encima de un .npy ya en 0–1, o al revés).
+    shrunk = scale_pose_row_prep(
+        original, 1.0 / sx, 1.0 / sy, only_unit_interval=False
+    )
+    k2 = c1_video_normalized_row_to_kpts(
+        shrunk, jpeg_w, jpeg_h, conf_row=conf_row
+    )
+    if count_finite_kpts(k2) >= 3 and not kpts_lower_right_glitch(k2, jpeg_w, jpeg_h):
+        return k2, "chunk_npy", f"{tag}_undo×{sx:.2g}"
+    return kpts, "chunk_npy", tag
 
 
 def hybrid_pose_kpts_with_fallback(
