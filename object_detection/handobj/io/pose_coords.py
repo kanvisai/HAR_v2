@@ -297,7 +297,13 @@ def manifest_pose_row_to_kpts(
     projection_rule_id: str = "",
     prep_wh: tuple[float, float] | None = None,
 ) -> tuple[np.ndarray, str, str]:
-    """Proyecta ``poses_full[fila]`` con la regla del link, si viene."""
+    """
+    ``poses_full[fila]`` → píxeles del JPEG.
+
+    Siempre ``px = x * jpeg_w``. ``legacy_infer_xy_over_native_wh_v1`` con
+    prep 640×360 lleva el hombro de frame_030 de (602, 297) a (1205, 595).
+    C1 pidió no usarla en esta sesión.
+    """
     _ = (
         pose_space,
         pose_space_explicit,
@@ -306,28 +312,13 @@ def manifest_pose_row_to_kpts(
         imgsz,
         prep_scale,
         chunk_dir_name,
+        projection_rule_id,
+        prep_wh,
     )
-    rule = (projection_rule_id or "").strip()
-    prep = prep_wh
-    if (
-        rule == "legacy_infer_xy_over_native_wh_v1"
-        and prep is not None
-        and prep[0] > 0
-        and prep[1] > 0
-    ):
-        kpts = c1_legacy_infer_row_to_kpts(
-            row,
-            jpeg_w,
-            jpeg_h,
-            prep[0],
-            prep[1],
-            conf_row=conf_row,
-        )
-        return kpts, "chunk_npy", rule
     kpts = c1_video_normalized_row_to_kpts(
         row, jpeg_w, jpeg_h, conf_row=conf_row
     )
-    return kpts, "chunk_npy", rule or "video_x_jpeg"
+    return kpts, "chunk_npy", "video_x_jpeg"
 
 
 def hybrid_pose_kpts_with_fallback(

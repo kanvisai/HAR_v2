@@ -156,8 +156,8 @@ def test_true_video_norm_does_not_scale():
     assert not chunk_pose_needs_prep_scale(poses, sx=2.0, sy=2.0)
 
 
-def test_link_legacy_rule_on_frame_030_shoulder():
-    """frame_030 del piloto: y×720 = 297; legacy con prep 640×360 cae en la esquina."""
+def test_viewer_keeps_video_scale_when_link_says_legacy():
+    """frame_030: legacy con prep 640×360 iría a (1205, 595). El visor no la aplica."""
     row = np.zeros((8, 2), dtype=np.float64)
     row[0] = (0.470703, 0.413194)
     kpts, _src, rule = manifest_pose_row_to_kpts(
@@ -171,9 +171,9 @@ def test_link_legacy_rule_on_frame_030_shoulder():
         projection_rule_id="legacy_infer_xy_over_native_wh_v1",
         prep_wh=(640.0, 360.0),
     )
-    assert rule == "legacy_infer_xy_over_native_wh_v1"
-    assert abs(float(kpts[0, 0]) - 1205.0) < 1.0
-    assert abs(float(kpts[0, 1]) - 595.0) < 1.0
+    assert rule == "video_x_jpeg"
+    assert abs(float(kpts[0, 0]) - 602.5) < 1.0
+    assert abs(float(kpts[0, 1]) - 297.5) < 1.0
 
 
 def test_legacy_dense_uses_overlay_track():

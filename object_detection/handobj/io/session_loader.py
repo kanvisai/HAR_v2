@@ -457,16 +457,6 @@ def load_session(
         )
         link_rule = str(link_header.get("projection_rule_id") or "")
         link_prep = link_prep_size(link_header)
-        if link_prep is None and link_rule == "legacy_infer_xy_over_native_wh_v1":
-            try:
-                pw = float(chunk_meta.get("inference_prepare_max_width") or 0)
-                ph = float(chunk_meta.get("inference_prepare_max_height") or 0)
-            except (TypeError, ValueError):
-                pw, ph = 0.0, 0.0
-            if pw > 0 and ph > 0:
-                link_prep = (pw, ph)
-            else:
-                link_prep = (640.0, 360.0)
 
         for entry in sorted(manifest, key=lambda e: int(e.get("order", 0))):
             fname = entry.get("file")
