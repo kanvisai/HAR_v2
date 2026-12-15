@@ -272,38 +272,21 @@ def manifest_pose_row_to_kpts(
     Original piloto: ``x_v = clip(x * jpeg_w / prep_w)``, ``px = x_v * jpeg_w``.
     ``_fixed`` o schema ``kanvis_pose_chunk_v1``: ``px = x * jpeg_w``.
     """
-    _ = (imgsz, prep_scale)
-    direct = chunk_uses_direct_video_scale(
-        chunk_dir_name=chunk_dir_name,
-        pose_space=pose_space,
-        pose_space_explicit=pose_space_explicit,
-        chunk_meta=chunk_meta,
-        frames_meta_root=frames_meta_root,
+    _ = (
+        pose_space,
+        pose_space_explicit,
+        chunk_meta,
+        frames_meta_root,
+        imgsz,
+        prep_scale,
+        chunk_dir_name,
     )
-    if direct:
-        kpts = c1_video_normalized_row_to_kpts(
-            row, jpeg_w, jpeg_h, conf_row=conf_row
-        )
-        return kpts, "chunk_npy", "video_x_jpeg"
-    prep_w, prep_h = inference_prep_size(chunk_meta, frames_meta_root)
-    out = np.full((8, 3), np.nan, dtype=np.float64)
-    for j in range(min(8, len(row))):
-        p = row[j]
-        if getattr(p, "ndim", 0) == 0 or len(p) < 2:
-            continue
-        pix = legacy_prep_norm_to_jpeg_px(
-            float(p[0]), float(p[1]), jpeg_w, jpeg_h, prep_w, prep_h
-        )
-        if pix is None:
-            continue
-        if conf_row is not None and j < len(conf_row) and np.isfinite(conf_row[j]):
-            conf = float(conf_row[j])
-        elif len(p) >= 3 and np.isfinite(p[2]):
-            conf = float(p[2])
-        else:
-            conf = 1.0
-        out[j, 0], out[j, 1], out[j, 2] = pix[0], pix[1], conf
-    return out, "chunk_npy", f"legacy_prep_{int(prep_w)}x{int(prep_h)}"
+    # El .npy se trata como 0–1 del JPEG. La escala legacy (× jpeg/prep)
+    # manda el cuerpo a la esquina inferior derecha en esta sesión.
+    kpts = c1_video_normalized_row_to_kpts(
+        row, jpeg_w, jpeg_h, conf_row=conf_row
+    )
+    return kpts, "chunk_npy", "video_x_jpeg"
 
 
 def hybrid_pose_kpts_with_fallback(

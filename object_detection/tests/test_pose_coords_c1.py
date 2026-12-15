@@ -100,9 +100,9 @@ def test_half_scale_chunk_needs_prep_scale():
     assert chunk_pose_needs_prep_scale(poses, sx=2.0, sy=2.0)
 
 
-def test_original_legacy_prep_example_from_c1():
-    # Hombro en prep (50, 100) guardado como x/1280, y/720. JPEG 1280×720, prep 640×360.
-    row = np.tile([50.0 / 1280.0, 100.0 / 720.0], (8, 1))
+def test_direct_scale_does_not_apply_prep_factor():
+    # 0.5 del frame no puede convertirse en el borde: eso es el ×(1280/640).
+    row = np.tile([0.5, 0.5], (8, 1))
     kpts, _, tag = manifest_pose_row_to_kpts(
         row,
         1280,
@@ -113,9 +113,9 @@ def test_original_legacy_prep_example_from_c1():
         frames_meta_root=None,
         chunk_dir_name="chunk_001",
     )
-    assert tag.startswith("legacy_prep_")
-    assert abs(float(kpts[0, 0]) - 100.0) < 0.2
-    assert abs(float(kpts[0, 1]) - 200.0) < 0.2
+    assert tag == "video_x_jpeg"
+    assert abs(float(kpts[0, 0]) - 640.0) < 0.1
+    assert abs(float(kpts[0, 1]) - 360.0) < 0.1
 
 
 def test_schema_v1_uses_direct_jpeg_scale():
