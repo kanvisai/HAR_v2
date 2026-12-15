@@ -6,7 +6,8 @@ from pathlib import Path
 
 from service.store import ObjectStore
 
-_CHUNK_RE = re.compile(r"^chunk_\d{1,6}$")
+_CHUNK_RE = re.compile(r"^chunk_\d{1,6}(?:_\d{1,6})?$")
+_SINGLE_CHUNK_RE = re.compile(r"^chunk_(\d{1,6})$")
 _PREFIX_RE = re.compile(r"^[A-Za-z0-9_./-]{1,512}$")
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 
@@ -56,15 +57,15 @@ def validate_prefix(prefix: str) -> str:
 
 def validate_chunk_id(chunk_id: str) -> str:
     chunk_id = chunk_id.strip()
-    if not _CHUNK_RE.match(chunk_id):
-        raise RequestError("chunk_id must look like chunk_003")
+    if not _CHUNK_RE.fullmatch(chunk_id):
+        raise RequestError("chunk_id must look like chunk_003 or chunk_001_002")
     return chunk_id
 
 
 def next_chunk_name(chunk_id: str) -> str:
-    match = re.search(r"(\d+)$", chunk_id)
+    match = _SINGLE_CHUNK_RE.fullmatch(chunk_id)
     if match is None:
-        raise RequestError("chunk_id must look like chunk_003")
+        raise RequestError("next chunk only applies to chunk_NNN")
     nxt = int(match.group(1)) + 1
     width = len(match.group(1))
     return chunk_id[: match.start(1)] + f"{nxt:0{width}d}"

@@ -2,6 +2,9 @@
 
 Si existe ``chunk_NNN_fixed`` (pose_frame_link_v1, mismos JPEG y .npy) se usa
 esa. ``KANVIS_PREFER_ORIGINAL=1`` fuerza el export original.
+
+Un solape publicado llega como ``chunk_001_002``. Si el export es fixed, la
+carpeta es ``chunk_001_002_fixed`` y el id lógico sigue siendo ``chunk_001_002``.
 """
 from __future__ import annotations
 
@@ -9,14 +12,49 @@ import os
 import re
 from pathlib import Path
 
-_LOGICAL = re.compile(r"^chunk_\d+$")
-_FIXED = re.compile(r"^chunk_(\d+)_fixed$")
+_LOGICAL = re.compile(r"^chunk_\d+(?:_\d+)?$")
+_FIXED = re.compile(r"^(chunk_\d+(?:_\d+)?)_fixed$")
+_SPAN = re.compile(r"^chunk_\d+_\d+$")
+_SINGLE = re.compile(r"^chunk_(\d+)$")
 MINIO_SOURCE_MARKER = ".kanvis_minio_chunk_source"
 
 
-def _chunk_sort(name: str) -> int:
-    m = re.search(r"(\d+)", name)
-    return int(m.group(1)) if m else 0
+def _chunk_sort(name: str) -> tuple[int, ...]:
+    nums = tuple(int(part) for part in re.findall(r"\d+", name))
+    return nums or (0,)
+
+
+def is_span_chunk_id(chunk_id: str) -> bool:
+    """Solape publicado como carpeta: ``chunk_001_002``."""
+    return bool(_SPAN.fullmatch(chunk_id.strip()))
+
+
+def span_chunk_id(left: str, right: str) -> str | None:
+    """``chunk_001`` + ``chunk_002`` → ``chunk_001_002``."""
+    a = _SINGLE.fullmatch(left.strip())
+    b = _SINGLE.fullmatch(right.strip())
+    if not a or not b:
+        return None
+    return f"chunk_{a.group(1)}_{b.group(1)}"
+
+
+def sequence_chunk_ids(chunk_ids: list[str]) -> list[str]:
+    """Chunks de la línea de tiempo, sin las carpetas de solape."""
+    return [cid for cid in chunk_ids if not is_span_chunk_id(cid)]
+
+
+def chunk_ids_from_object_keys(keys: list[str], session_prefix: str) -> list[str]:
+    """Ids lógicos bajo el prefijo. ``chunk_001_002_fixed`` cuenta como ``chunk_001_002``."""
+    base = session_prefix.strip("/") + "/"
+    found: set[str] = set()
+    for key in keys:
+        if not key.startswith(base):
+            continue
+        first = key[len(base) :].split("/", 1)[0]
+        lid = logical_chunk_id_from_dirname(first)
+        if lid:
+            found.add(lid)
+    return sorted(found, key=_chunk_sort)
 
 
 def chunk_dir_usable(path: Path) -> bool:
@@ -28,11 +66,11 @@ def chunk_dir_usable(path: Path) -> bool:
 
 
 def logical_chunk_id_from_dirname(dirname: str) -> str | None:
-    if _LOGICAL.match(dirname):
+    if _LOGICAL.fullmatch(dirname):
         return dirname
-    m = _FIXED.match(dirname)
+    m = _FIXED.fullmatch(dirname)
     if m:
-        return f"chunk_{m.group(1)}"
+        return m.group(1)
     return None
 
 

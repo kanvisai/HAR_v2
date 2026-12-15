@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -17,19 +16,10 @@ from service.materialize import rpc_session_ref
 from service.store_from_env import store_from_env
 from service.session_resolve import resolve_session_prefix, search_root
 
-_CHUNK_DIR = re.compile(r"^chunk_\d+$")
-
-
 def _chunk_dirs(keys: list[str], session_prefix: str) -> list[str]:
-    base = session_prefix.strip("/") + "/"
-    found: set[str] = set()
-    for key in keys:
-        if not key.startswith(base):
-            continue
-        first = key[len(base) :].split("/", 1)[0]
-        if _CHUNK_DIR.match(first):
-            found.add(first)
-    return sorted(found)
+    from handobj.io.chunk_resolve import chunk_ids_from_object_keys
+
+    return chunk_ids_from_object_keys(keys, session_prefix)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -68,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     if chunks:
         print(f"chunk_dirs ({len(chunks)}): " + ", ".join(chunks))
     else:
-        print("chunk_dirs: (ninguno con patrón chunk_<dígitos>/)")
+        print("chunk_dirs: (ninguno con patrón chunk_<dígitos>/ o chunk_<a>_<b>/)")
 
     if args.chunk:
         probe = f"{prefix}/{args.chunk.strip('/')}"

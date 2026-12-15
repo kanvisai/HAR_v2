@@ -218,7 +218,12 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
         download = [chunk_id]
         next_status = status
         include_next = False
-        if status in {"auto", "ready"}:
+        from handobj.io.chunk_resolve import is_span_chunk_id
+
+        if is_span_chunk_id(chunk_id):
+            next_id = ""
+            next_status = "session_ended"
+        elif status in {"auto", "ready"}:
             if not next_id:
                 next_id = next_chunk_name(chunk_id)
             if self.store.exists(bucket, chunk_poses_key(prefix, next_id)):

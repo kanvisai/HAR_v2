@@ -3,6 +3,7 @@ from theft_filter.chunk_overlap import (
     OverlapPair,
     compute_overlap_pair,
     overlap_tree_columns,
+    select_overlap_playback,
 )
 
 
@@ -51,3 +52,15 @@ def test_overlap_tree_row_two_thefts():
         {"chunk_001": _R("tentative_theft"), "chunk_002": _R("tentative_theft")},
     )
     assert cols[1] in ("robo×2", "robo×2_dedup")
+
+
+def test_overlap_playback_keeps_boundary_and_drops_duplicate():
+    picks = select_overlap_playback(
+        [0.0, 1.0, 1.33],
+        [1.33, 1.5, 2.0],
+        t_start=1.0,
+        t_end=1.67,
+        tail_count=1,
+        export_fps=6.0,
+    )
+    assert picks == [(0, 1), (1, 0), (1, 1)]

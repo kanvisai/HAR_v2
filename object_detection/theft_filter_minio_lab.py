@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,8 +14,6 @@ from service.materialize import rpc_session_ref
 from service.store_from_env import store_from_env
 from service.session_resolve import resolve_session_prefix
 
-_CHUNK_DIR = re.compile(r"^chunk_\d+$")
-_CHUNK_FIXED = re.compile(r"^chunk_(\d+)_fixed$")
 _ENV_FILE = Path(__file__).resolve().parent / "service" / ".env"
 
 
@@ -60,19 +57,10 @@ def resolve_session(bucket: str, session_ref: str) -> tuple[str, list[str]]:
 
 
 def list_chunk_ids(store, bucket: str, session_prefix: str) -> list[str]:
+    from handobj.io.chunk_resolve import chunk_ids_from_object_keys
+
     keys = store.list_prefix(bucket, session_prefix)
-    base = session_prefix.strip("/") + "/"
-    found: set[str] = set()
-    for key in keys:
-        if not key.startswith(base):
-            continue
-        first = key[len(base) :].split("/", 1)[0]
-        if _CHUNK_DIR.match(first):
-            found.add(first)
-        m = _CHUNK_FIXED.match(first)
-        if m:
-            found.add(f"chunk_{m.group(1)}")
-    return sorted(found)
+    return chunk_ids_from_object_keys(keys, session_prefix)
 
 
 @dataclass

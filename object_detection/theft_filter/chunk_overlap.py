@@ -247,6 +247,49 @@ def format_dedupe_note(n: OverlapDedupeNote) -> str:
     )
 
 
+def select_overlap_playback(
+    times_a: list[float],
+    times_b: list[float],
+    *,
+    t_start: float | None,
+    t_end: float | None,
+    tail_count: int,
+    export_fps: float,
+) -> list[tuple[int, int]]:
+    """Índices (lado, posición) del solape, en orden de tiempo.
+
+    Lado 0 es el chunk A y lado 1 el B. Si dos frames caen en el mismo
+    instante se queda el de B.
+    """
+
+    def _in_window(times: list[float]) -> list[int]:
+        if t_start is None or t_end is None or t_end <= t_start:
+            return []
+        return [
+            i
+            for i, t in enumerate(times)
+            if t_start - 1e-3 <= t <= t_end + 1e-3
+        ]
+
+    ia = _in_window(times_a)
+    ib = _in_window(times_b)
+    if not ia and not ib:
+        n = max(int(tail_count), 1)
+        ia = list(range(max(0, len(times_a) - n), len(times_a)))
+        ib = list(range(min(n, len(times_b))))
+    seq = [(0, i, times_a[i]) for i in ia] + [(1, i, times_b[i]) for i in ib]
+    seq.sort(key=lambda item: (item[2], item[0]))
+    slot = 0.45 / max(float(export_fps), 1e-6)
+    kept: list[tuple[int, int, float]] = []
+    for side, idx, t in seq:
+        if kept and abs(t - kept[-1][2]) <= slot:
+            if side == 1 and kept[-1][0] == 0:
+                kept[-1] = (side, idx, t)
+            continue
+        kept.append((side, idx, t))
+    return [(side, idx) for side, idx, _t in kept]
+
+
 def overlap_row_id(pair: OverlapPair) -> str:
     return f"olap:{pair.chunk_id}:{pair.next_chunk_id}"
 

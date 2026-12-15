@@ -14,6 +14,7 @@ from theft_filter.config import FilterConfig, filter_config_from_env
 from theft_filter.core import ApproachEvent, HarView, Obs, decide, gate_label
 from handobj.io.chunk_resolve import (
     chunk_dir_usable,
+    is_span_chunk_id,
     logical_chunk_id_from_dirname,
     read_materialized_source_marker,
     resolve_chunk_dir as resolve_session_chunk,
@@ -38,6 +39,8 @@ def resolve_chunk_dir(path: Path) -> Path:
 
 def sibling_next_chunk(chunk_dir: Path) -> Path | None:
     logical = logical_chunk_id_from_dirname(chunk_dir.name) or chunk_dir.name
+    if is_span_chunk_id(logical):
+        return None
     match = re.search(r"(\d+)$", logical)
     if not match:
         return None

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import tempfile
 import threading
@@ -45,12 +44,17 @@ from theft_filter.chunk_overlap import (  # noqa: E402
     overlap_summary_json,
     overlap_tree_columns,
     parse_overlap_row_id,
+    select_overlap_playback,
     session_overlap_pairs,
 )
 from theft_filter.json_output import viewer_json_digest  # noqa: E402
 from handobj.io.chunk_resolve import (  # noqa: E402
+    chunk_ids_from_object_keys,
+    is_span_chunk_id,
     minio_storage_chunk_prefix,
     read_materialized_source_marker,
+    sequence_chunk_ids,
+    span_chunk_id,
 )
 from handobj.io.video_frames import VideoFrameReader  # noqa: E402
 from handobj.viz.lab_replay import _har_active, draw_lab_replay_frame  # noqa: E402
@@ -61,8 +65,6 @@ from service.materialize import materialize_chunks, rpc_session_ref  # noqa: E40
 from service.store_from_env import store_from_env  # noqa: E402
 from service.session_resolve import resolve_session_prefix  # noqa: E402
 
-_CHUNK_DIR = re.compile(r"^chunk_\d+$")
-_CHUNK_FIXED = re.compile(r"^chunk_(\d+)_fixed$")
 _ENV_FILE = ROOT / "service" / ".env"
 
 
@@ -82,18 +84,7 @@ def _load_service_env() -> None:
 
 def _list_chunk_ids(store, bucket: str, session_prefix: str) -> list[str]:
     keys = store.list_prefix(bucket, session_prefix)
-    base = session_prefix.strip("/") + "/"
-    found: set[str] = set()
-    for key in keys:
-        if not key.startswith(base):
-            continue
-        first = key[len(base) :].split("/", 1)[0]
-        if _CHUNK_DIR.match(first):
-            found.add(first)
-        m = _CHUNK_FIXED.match(first)
-        if m:
-            found.add(f"chunk_{m.group(1)}")
-    return sorted(found)
+    return chunk_ids_from_object_keys(keys, session_prefix)
 
 
 @dataclass
@@ -261,6 +252,8 @@ class TheftFilterMinioViewer:
         self._mat_root: Path | None = None
         self._clip_frames: dict[str, list] = {}
         self._clip_export_fps: dict[str, float] = {}
+        self._overlap_rows: dict[str, list] = {}
+        self._overlap_src: dict[str, list[str]] = {}
         self._frame_reader = VideoFrameReader()
         self._video_chunk = ""
         self._video_index = 0
@@ -658,21 +651,30 @@ class TheftFilterMinioViewer:
         )
         self._worker.start()
 
+    def _sequence_ids(self) -> list[str]:
+        return sequence_chunk_ids(self._chunks)
+
     def _next_status(self, chunk_id: str) -> str:
-        if chunk_id not in self._chunks:
+        if is_span_chunk_id(chunk_id):
             return "session_ended"
-        idx = self._chunks.index(chunk_id)
-        if idx >= len(self._chunks) - 1:
+        seq = self._sequence_ids()
+        if chunk_id not in seq:
+            return "session_ended"
+        idx = seq.index(chunk_id)
+        if idx >= len(seq) - 1:
             return "session_ended"
         return "ready"
 
     def _next_chunk_id(self, chunk_id: str) -> str:
-        if chunk_id not in self._chunks:
+        if is_span_chunk_id(chunk_id):
             return ""
-        idx = self._chunks.index(chunk_id)
-        if idx >= len(self._chunks) - 1:
+        seq = self._sequence_ids()
+        if chunk_id not in seq:
             return ""
-        return self._chunks[idx + 1]
+        idx = seq.index(chunk_id)
+        if idx >= len(seq) - 1:
+            return ""
+        return seq[idx + 1]
 
     def _fetch_overlap_meta_bg(self, bucket: str, prefix: str, chunks: list[str]) -> None:
         try:
@@ -704,7 +706,7 @@ class TheftFilterMinioViewer:
 
     def _chunk_tree_values(self, cid: str) -> tuple[str, ...]:
         res = self._results.get(cid)
-        olap = ""
+        olap = "carpeta" if is_span_chunk_id(cid) else ""
         p = self._overlap_by_chunk.get(cid)
         if p is not None:
             olap = f"{p.overlap_s}s"
@@ -738,6 +740,9 @@ class TheftFilterMinioViewer:
             pair = self._overlap_by_chunk.get(cid)
             if pair is None:
                 continue
+            physical = span_chunk_id(pair.chunk_id, pair.next_chunk_id)
+            if physical and physical in self._chunks:
+                continue
             oid = overlap_row_id(pair)
             cols = overlap_tree_columns(pair, self._results)
             padded = (cols[0], "—") + cols[1:]
@@ -770,7 +775,7 @@ class TheftFilterMinioViewer:
         self._set_status("Descargando frames_meta para solapes…")
         threading.Thread(
             target=self._fetch_overlap_meta_bg,
-            args=(self.var_bucket.get().strip(), self._session_prefix, self._chunks),
+            args=(self.var_bucket.get().strip(), self._session_prefix, self._sequence_ids()),
             daemon=True,
         ).start()
 
@@ -803,7 +808,7 @@ class TheftFilterMinioViewer:
         try:
             store = store_from_env()
             pairs = session_overlap_pairs(
-                store, bucket=bucket, session_prefix=prefix, chunk_ids=self._chunks
+                store, bucket=bucket, session_prefix=prefix, chunk_ids=self._sequence_ids()
             )
             self._overlap_by_chunk = {p.chunk_id: p for p in pairs}
             self._overlap_pairs = pairs
@@ -876,15 +881,7 @@ class TheftFilterMinioViewer:
         pair = self._pair_for_iid(iid)
         if pair is not None:
             self._show_overlap_result(pair)
-            self._video_chunk = ""
-            self.video_pos_var.set(
-                f"Solape {pair.chunk_id}↔{pair.next_chunk_id} · "
-                f"carga vídeo en {pair.chunk_id} o {pair.next_chunk_id}"
-            )
-            self.video_label.configure(
-                image="",
-                text="Fila solape: selecciona un chunk del par para ver vídeo.",
-            )
+            self._request_overlap_video(pair)
             return
         cid = iid
         res = self._results.get(cid)
@@ -904,7 +901,15 @@ class TheftFilterMinioViewer:
 
     def _show_overlap_result(self, pair: OverlapPair) -> None:
         self.summary_txt.delete("1.0", tk.END)
+        self.summary_txt.tag_configure("har_yes", foreground="#7cfc7c")
         self.summary_txt.tag_configure("har_unk", foreground="#6eb5ff")
+        cols = overlap_tree_columns(pair, self._results)
+        verdict_tag = "har_yes" if "robo" in cols[1] else "har_unk"
+        self.summary_txt.insert(
+            tk.END,
+            f"Resultado del solape: {cols[1]}\n{cols[2]}\n\n",
+            verdict_tag,
+        )
         self.summary_txt.insert(tk.END, "Solape entre chunks\n", "har_unk")
         self.summary_txt.insert(tk.END, format_overlap_pair(pair) + "\n\n")
         notes = dedupe_adjacent_thefts(self._results, [pair])
@@ -933,7 +938,10 @@ class TheftFilterMinioViewer:
             return
         parsed = parse_overlap_row_id(sel[0])
         if parsed:
-            self._request_video_load(parsed[0], auto_show=True)
+            pair = self._pair_for_iid(sel[0])
+            if pair is not None:
+                self._show_overlap_result(pair)
+                self._request_overlap_video(pair)
             return
         if not self._has_lab_overlay(sel[0]):
             messagebox.showinfo(
@@ -948,6 +956,13 @@ class TheftFilterMinioViewer:
         self.summary_txt.delete("1.0", tk.END)
         self.summary_txt.tag_configure("fixed_ok", foreground="#7cfc7c")
         self.summary_txt.tag_configure("har_yes", foreground="#7cfc7c")
+        self.summary_txt.tag_configure("har_unk", foreground="#6eb5ff")
+        if is_span_chunk_id(res.chunk_id):
+            self.summary_txt.insert(
+                tk.END,
+                f"Solape en carpeta {res.chunk_id}\n\n",
+                "har_unk",
+            )
         pose_line = self._pose_source_summary_line(res.chunk_id)
         if pose_line:
             tag = "fixed_ok" if "corregido" in pose_line else ""
@@ -1029,6 +1044,81 @@ class TheftFilterMinioViewer:
         self._mat_worker = threading.Thread(target=_work, daemon=True)
         self._mat_worker.start()
 
+    def _request_overlap_video(self, pair: OverlapPair) -> None:
+        a, b = pair.chunk_id, pair.next_chunk_id
+        if a in self._clip_frames and b in self._clip_frames:
+            self._activate_overlap_video(pair)
+            return
+        if self._mat_worker and self._mat_worker.is_alive():
+            self._set_status(
+                "Espera a que termine la descarga en curso y vuelve a pulsar el solape."
+            )
+            return
+
+        def _work() -> None:
+            self._ui(lambda: self._set_status(f"Vídeo solape: bajando {a} y {b}…"))
+            ok_a = self._ensure_chunk_on_disk(a, ui_errors=False)
+            ok_b = self._ensure_chunk_on_disk(b, ui_errors=False)
+            if ok_a and ok_b:
+                self._ui(lambda: self._activate_overlap_video(pair))
+                self._ui(lambda: self._set_status(f"Solape listo: {a}↔{b}"))
+            else:
+                missing = a if not ok_a else b
+                self._ui(lambda: self._set_status(f"Fallo al bajar {missing} para el solape"))
+
+        self._mat_worker = threading.Thread(target=_work, daemon=True)
+        self._mat_worker.start()
+
+    def _activate_overlap_video(self, pair: OverlapPair) -> None:
+        self._stop_video_play()
+        a, b = pair.chunk_id, pair.next_chunk_id
+        fa = self._clip_frames.get(a) or []
+        fb = self._clip_frames.get(b) or []
+        if not fa or not fb:
+            self.video_label.configure(
+                image="",
+                text="No hay frames de los dos chunks del solape.",
+            )
+            return
+        fps = float(
+            self._clip_export_fps.get(a) or self._clip_export_fps.get(b) or 6.0
+        )
+        picks = select_overlap_playback(
+            [fr.ts_ms / 1000.0 for fr in fa],
+            [fr.ts_ms / 1000.0 for fr in fb],
+            t_start=pair.overlap_t_start,
+            t_end=pair.overlap_t_end,
+            tail_count=max(int(pair.tail_frames_in_next), 1),
+            export_fps=fps,
+        )
+        rows_a = self._overlay_rows(a)
+        rows_b = self._overlay_rows(b)
+        frames: list = []
+        rows: list = []
+        srcs: list[str] = []
+        for side, idx in picks:
+            if side == 0 and idx < len(fa):
+                frames.append(fa[idx])
+                rows.append(rows_a[idx] if idx < len(rows_a) else {})
+                srcs.append(a)
+            elif side == 1 and idx < len(fb):
+                frames.append(fb[idx])
+                rows.append(rows_b[idx] if idx < len(rows_b) else {})
+                srcs.append(b)
+        oid = overlap_row_id(pair)
+        if not frames:
+            self.video_label.configure(
+                image="",
+                text="El solape no tiene frames reproducibles.",
+            )
+            return
+        self._clip_frames[oid] = frames
+        self._overlap_rows[oid] = rows
+        self._overlap_src[oid] = srcs
+        self._clip_export_fps[oid] = fps
+        self._video_index = 0
+        self._activate_video_chunk(oid)
+
     def _minio_chunk_storage_name(self, chunk_id: str) -> str:
         store = store_from_env()
         bucket = self.var_bucket.get().strip()
@@ -1105,6 +1195,18 @@ class TheftFilterMinioViewer:
         if self._video_index >= n or self._video_index < 0:
             self._video_index = 0
         self.video_slider.set(self._video_index)
+        if chunk_id.startswith("olap:"):
+            srcs = self._overlap_src.get(chunk_id, [])
+            if any(self._has_lab_overlay(s) for s in srcs):
+                mode = "solape · pose + HOI + resultado"
+            else:
+                mode = "solape · solo pose (ejecuta el filtro para el resultado)"
+            pair = self._pair_for_iid(chunk_id)
+            verdict = overlap_tree_columns(pair, self._results)[1] if pair else ""
+            extra = f" · {verdict}" if verdict and verdict != "—" else ""
+            self.video_pos_var.set(f"{chunk_id} · {n} frames · {mode}{extra}")
+            self._draw_video_frame()
+            return
         if self._has_lab_overlay(chunk_id):
             mode = "pose + HOI-DETR + HAR v3"
         elif preview_only or not self._results.get(chunk_id):
@@ -1118,8 +1220,11 @@ class TheftFilterMinioViewer:
 
     def _prepare_video_playback(self) -> bool:
         cid = self._video_chunk
-        if not cid and self.tree.selection():
-            cid = self.tree.selection()[0]
+        sel = self.tree.selection()
+        if sel and parse_overlap_row_id(sel[0]):
+            cid = sel[0]
+        elif not cid and sel:
+            cid = sel[0]
         if not cid:
             messagebox.showinfo(
                 "Vídeo",
@@ -1127,6 +1232,16 @@ class TheftFilterMinioViewer:
             )
             return False
         if cid not in self._clip_frames:
+            if parse_overlap_row_id(cid):
+                pair = self._pair_for_iid(cid)
+                if pair is not None:
+                    self._request_overlap_video(pair)
+                    messagebox.showinfo(
+                        "Vídeo",
+                        f"Bajando el solape {pair.chunk_id}↔{pair.next_chunk_id}… "
+                        "Vuelve a dar Play en unos segundos.",
+                    )
+                return False
             if self._has_lab_overlay(cid):
                 self._request_video_load(cid, auto_show=True)
                 messagebox.showinfo(
@@ -1200,7 +1315,11 @@ class TheftFilterMinioViewer:
         frames = self._clip_frames.get(cid, [])
         if not cid or not frames:
             return
-        rows = self._overlay_rows(cid)
+        overlap = cid.startswith("olap:")
+        if overlap:
+            rows = self._overlap_rows.get(cid, [])
+        else:
+            rows = self._overlay_rows(cid)
         i = int(np.clip(self._video_index, 0, len(frames) - 1))
         fr = frames[i]
         bgr = self._frame_reader.read(fr.image_path, fr.pose_index)
@@ -1212,7 +1331,12 @@ class TheftFilterMinioViewer:
             self._photo = None
             return
         row = rows[i] if i < len(rows) else {}
-        har_ev = self._har_events(cid)
+        src_cid = cid
+        if overlap:
+            srcs = self._overlap_src.get(cid, [])
+            if i < len(srcs):
+                src_cid = srcs[i]
+        har_ev = self._har_events(src_cid)
         out = draw_lab_replay_frame(
             bgr,
             fr,
@@ -1251,11 +1375,18 @@ class TheftFilterMinioViewer:
         t_chunk, t_sess, dur_chunk = _chunk_playback_times(fr, frames, export_fps=fps)
         # HOI overlay / HAR events usan el mismo eje que el filtro (sesión).
         ts_har = float(row.get("ts_s", t_sess))
-        res = self._results.get(cid)
-        v = (res.verdict if res else None) or "—"
-        src = self._chunk_minio_source.get(cid, "")
-        src_tag = f" MinIO:{src}" if src else ""
-        mode = "HOI+HAR" if self._has_lab_overlay(cid) else "solo pose"
+        if overlap:
+            pair = self._pair_for_iid(cid)
+            v = overlap_tree_columns(pair, self._results)[1] if pair else "—"
+            res = self._results.get(src_cid)
+            src_tag = f" · frame de {src_cid}"
+            mode = "solape HOI+HAR" if self._has_lab_overlay(src_cid) else "solape pose"
+        else:
+            res = self._results.get(cid)
+            v = (res.verdict if res else None) or "—"
+            src = self._chunk_minio_source.get(cid, "")
+            src_tag = f" MinIO:{src}" if src else ""
+            mode = "HOI+HAR" if self._has_lab_overlay(cid) else "solo pose"
         har_bit = ""
         if res and res.har_approach is True:
             har_bit = " · HAR body"
@@ -1282,9 +1413,10 @@ class TheftFilterMinioViewer:
                 if np.isfinite(fr.kpts[j, :2]).all()
             )
         pose_nj = f" · pose_kp={nj}/8" if nj < 8 else ""
+        clock = "solape" if overlap else "chunk"
         self.video_pos_var.set(
             f"{cid} f{i + 1}/{len(frames)} · "
-            f"t={t_chunk:.2f}s/{dur_chunk:.1f}s chunk · sesión {t_sess:.2f}s · "
+            f"t={t_chunk:.2f}s/{dur_chunk:.1f}s {clock} · sesión {t_sess:.2f}s · "
             f"{v}{har_bit} · {mode}{src_tag}{sync_dbg}{pose_nj}{pose_dbg}"
         )
 
@@ -1312,7 +1444,13 @@ class TheftFilterMinioViewer:
         frames = self._clip_frames.get(self._video_chunk, [])
         if not frames:
             return
-        if not self._has_lab_overlay(self._video_chunk) and not self._overlay_hint_shown:
+        play_cid = self._video_chunk
+        has_overlay = self._has_lab_overlay(play_cid)
+        if play_cid.startswith("olap:"):
+            has_overlay = any(
+                self._has_lab_overlay(s) for s in self._overlap_src.get(play_cid, [])
+            )
+        if not has_overlay and not self._overlay_hint_shown:
             self._overlay_hint_shown = True
             messagebox.showinfo(
                 "Vídeo",
@@ -1334,11 +1472,13 @@ class TheftFilterMinioViewer:
             self._video_index += 1
             self.video_slider.set(self._video_index)
             self._draw_video_frame()
-            res = self._results.get(self._video_chunk)
-            fps = 3.0
-            if res and res.filter_body:
-                lab = res.filter_body.get("lab_overlay") or {}
-                fps = float(lab.get("export_fps") or 3.0)
+            fps = float(self._clip_export_fps.get(self._video_chunk) or 0.0)
+            if fps <= 0:
+                res = self._results.get(self._video_chunk)
+                fps = 3.0
+                if res and res.filter_body:
+                    lab = res.filter_body.get("lab_overlay") or {}
+                    fps = float(lab.get("export_fps") or 3.0)
             delay = max(80, int(1000.0 / max(fps, 1.0)))
             self._video_after = self.master.after(delay, _tick)
 
