@@ -36,6 +36,11 @@ from handobj.io.pose_coords import (  # noqa: E402
     pose_projection_debug_line,
     pose_space_from_meta_detailed,
 )
+from handobj.io.pose_frame_link import (  # noqa: E402
+    link_pose_row_index,
+    link_pose_usable,
+    load_pose_frame_link_by_file,
+)
 from handobj.io.pose_frame_overlay import (  # noqa: E402
     load_pose_frame_overlay_by_file,
     overlay_pose_usable,
@@ -445,6 +450,10 @@ def load_session(
         _ov_header, overlay_by_file = load_pose_frame_overlay_by_file(
             chunk_dir, chunk_meta
         )
+        link_header, link_by_file = load_pose_frame_link_by_file(
+            chunk_dir, chunk_meta
+        )
+        link_rule = str(link_header.get("projection_rule_id") or "")
 
         for entry in sorted(manifest, key=lambda e: int(e.get("order", 0))):
             fname = entry.get("file")
@@ -473,6 +482,13 @@ def load_session(
                 poses,
                 allow_order_fallback=pose_order_fallback_if_si_empty,
             )
+            link_row = link_by_file.get(str(fname))
+            link_i = link_pose_row_index(link_row)
+            if link_i is not None and 0 <= link_i < len(poses):
+                pi = link_i
+                row_note = f"pose_frame_link row={link_i}"
+                if link_rule:
+                    row_note = f"{row_note} {link_rule}"
             vi = jpeg_video_frame_index(chunk_meta, entry, video_fps=video_fps)
             pose_gi = pose_global_sequence_id(chunk_meta, manifest_si)
             conf_row = (
@@ -527,6 +543,10 @@ def load_session(
                 and pose_source == "chunk_npy"
             ):
                 kpts = np.full((8, 3), np.nan, dtype=np.float64)
+            link_ok = link_pose_usable(link_by_file.get(str(fname)))
+            if link_ok is False:
+                kpts = np.full((8, 3), np.nan, dtype=np.float64)
+                dbg = f"{dbg} pose_frame_link pose_usable=false"
             ov_row = overlay_by_file.get(str(fname))
             usable = overlay_pose_usable(ov_row)
             if usable is False:

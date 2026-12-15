@@ -1,8 +1,7 @@
 """Elige la carpeta de pose de un chunk.
 
-Por defecto se usa ``chunk_NNN`` (export original). ``chunk_NNN_fixed`` solo
-si no hay original, o si ``KANVIS_PREFER_FIXED=1``. El remapeo de ``_fixed``
-en el piloto dejó el esqueleto fuera del cuerpo.
+Si existe ``chunk_NNN_fixed`` (pose_frame_link_v1, mismos JPEG y .npy) se usa
+esa. ``KANVIS_PREFER_ORIGINAL=1`` fuerza el export original.
 """
 from __future__ import annotations
 
@@ -52,18 +51,20 @@ def list_logical_chunk_ids(session_dir: Path) -> list[str]:
 
 
 def prefer_fixed_chunk() -> bool:
-    return os.environ.get("KANVIS_PREFER_FIXED", "").strip().lower() in {
+    if os.environ.get("KANVIS_PREFER_ORIGINAL", "").strip().lower() in {
         "1",
         "true",
         "yes",
-    }
+    }:
+        return False
+    return True
 
 
 def resolve_chunk_dir(session_dir: Path, chunk_id: str) -> Path:
     """
     Ruta al material del chunk (lógico ``chunk_001``).
 
-    Original primero. ``_fixed`` si no hay original, o con ``KANVIS_PREFER_FIXED=1``.
+    ``chunk_001_fixed`` si existe. Original si no, o con ``KANVIS_PREFER_ORIGINAL=1``.
     """
     session_dir = session_dir.expanduser().resolve()
     chunk_id = chunk_id.strip()
@@ -93,7 +94,7 @@ def minio_storage_chunk_prefix(
     store,
     bucket: str,
 ) -> str:
-    """Nombre de carpeta en MinIO. Original salvo ``KANVIS_PREFER_FIXED=1``."""
+    """Nombre de carpeta en MinIO. ``_fixed`` si existe."""
     sp = session_prefix.strip("/")
     fixed_name = f"{chunk_id}_fixed"
     original_poses = f"{sp}/{chunk_id}/poses_full.npy"
