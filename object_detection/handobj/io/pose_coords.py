@@ -213,8 +213,9 @@ def choose_manifest_pose_index(
     """
     Devuelve (índice_a_usar, source_index_manifest, nota).
 
-    Si ``source_index`` es inválido (pocos KP) y ``order`` ≠ si, opcionalmente usar ``order``.
-    Caso visto en republicados C1: frame_016.jpg, order=16, si=32, poses[32]=NaN.
+    Contrato C1: siempre ``poses_full[source_index]`` (puede ≠ ``order`` con JPEG ~6 fps y pose ~12 Hz).
+    Si esa fila no tiene KP finitos, **no** usar ``order`` como sustituto (desalinea tiempo JPEG↔pose).
+    ``allow_order_fallback`` solo para depuración legacy; mantener en ``False`` en visor/filtro.
     """
     si = int(
         entry.get(

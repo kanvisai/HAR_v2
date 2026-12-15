@@ -1074,7 +1074,7 @@ class TheftFilterMinioViewer:
                 dest,
                 only_chunk=chunk_id,
                 video_sample_fps=None,
-                pose_order_fallback_if_si_empty=True,
+                pose_order_fallback_if_si_empty=False,
             )
             self._clip_frames[chunk_id] = list(clip.frames)
             self._clip_export_fps[chunk_id] = float(clip.export_fps or 6.0)

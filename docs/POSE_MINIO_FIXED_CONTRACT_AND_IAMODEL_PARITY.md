@@ -12,7 +12,10 @@ pose_coordinate_space: video_normalized
 
 (o `pose_coordinate_space_schema: kanvis_pose_chunk_v1`):
 
-1. Usar **solo** `poses_full[source_index]` del manifest (fila por JPEG).
+1. Usar **solo** `poses_full[source_index]` del manifest (`source_index` ≡ `poses_full_row_index`).
+   - `order` = índice del JPEG en la rejilla densa (~6 fps); **no** tiene que coincidir con `source_index` (~12 Hz pose → a menudo `source_index ≈ 2 × order`).
+   - JPEG alineado en tiempo vía `rel_ts[source_index]` (`jpeg_pose_time_aligned`); **no** reindexar manifest a `source_index = order`.
+   - Si la fila no tiene KP finitos (`finite_kp < 2`): **sin overlay**; no usar `poses_full[order]` como sustituto.
 2. Proyectar a píxeles del **JPEG decodificado** (no un 1280×720 fijo de sesión):
    - `px = x_norm * jpeg_width_decode`
    - `py = y_norm * jpeg_height_decode`

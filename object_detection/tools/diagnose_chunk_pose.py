@@ -135,10 +135,13 @@ def diagnose_chunk_dir(chunk_dir: Path, *, frame: int = 0) -> int:
     print(f"left shoulder norm poses_full[{si}] (source_index): {ls[:2]}  finite_kp={pose_row_finite_count(poses[si])}")
     print(f"left shoulder norm poses_full[{order}] (order):       {lo[:2]}  finite_kp={pose_row_finite_count(poses[order])}")
     pi, _, row_note = choose_manifest_pose_index(
-        entry, poses, allow_order_fallback=True
+        entry, poses, allow_order_fallback=False
     )
-    if pi != si:
-        print(f">>> usaríamos poses_full[{pi}] ({row_note}) en visor con fallback activo")
+    if pose_row_finite_count(poses[si]) < 2:
+        print(
+            ">>> pose_usable=false: finite_kp<2 en poses_full[source_index] "
+            "→ sin overlay (no es desalineación de manifest; ver valid_mask)"
+        )
     if np.isfinite(ls[:2]).all():
         px_c1 = float(ls[0]) * w
         py_c1 = float(ls[1]) * h
