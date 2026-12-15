@@ -368,6 +368,51 @@ def frame_ts_ms(
     return order * (1000.0 / max(export_fps, 1e-6))
 
 
+def _jpeg_name_key(name: str) -> tuple:
+    nums = tuple(int(part) for part in re.findall(r"\d+", Path(name).stem))
+    return (nums, name)
+
+
+def _entries_in_folder_order(chunk_dir: Path, manifest: list[dict]) -> list[dict]:
+    """JPEG de ``frames/`` en orden de nombre, con la ficha del manifest de ese archivo.
+
+    El ``order`` del manifest no manda: en un solape el primer archivo es la
+    mitad del chunk anterior y un ``order`` más bajo puede ser el último frame
+    del chunk previo.
+    """
+    by_file: dict[str, dict] = {}
+    for entry in manifest:
+        fname = entry.get("file")
+        if not fname:
+            continue
+        by_file.setdefault(Path(str(fname)).name, entry)
+    frames_dir = chunk_dir / "frames"
+    names: list[str] = []
+    if frames_dir.is_dir():
+        names = sorted(
+            (
+                p.name
+                for p in frames_dir.iterdir()
+                if p.is_file() and p.suffix.lower() == ".jpg"
+            ),
+            key=_jpeg_name_key,
+        )
+    if not names:
+        names = sorted(by_file, key=_jpeg_name_key)
+    entries: list[dict] = []
+    for i, name in enumerate(names):
+        src = by_file.get(name)
+        if src is None:
+            nums = _jpeg_name_key(name)[0]
+            idx = nums[-1] if nums else i
+            entries.append({"file": name, "order": i, "source_index": idx})
+            continue
+        row = dict(src)
+        row["file"] = name
+        entries.append(row)
+    return entries
+
+
 def _load_manifest(chunk_dir: Path) -> tuple[list[dict], float, dict | None]:
     p = chunk_dir / "frames_meta.json"
     if not p.is_file():
@@ -458,7 +503,7 @@ def load_session(
         link_rule = str(link_header.get("projection_rule_id") or "")
         link_prep = link_prep_size(link_header)
 
-        for entry in sorted(manifest, key=lambda e: int(e.get("order", 0))):
+        for entry in _entries_in_folder_order(chunk_dir, manifest):
             fname = entry.get("file")
             if not fname:
                 continue
@@ -587,13 +632,6 @@ def load_session(
             )
             global_i += 1
 
-    frames_out.sort(
-        key=lambda f: (
-            f.ts_ms,
-            _chunk_sort(f.chunk_id),
-            f.order_in_chunk,
-        )
-    )
     for i, fr in enumerate(frames_out):
         fr.frame_idx_global = i
 

@@ -1,0 +1,81 @@
+import json
+
+import cv2
+import numpy as np
+
+from handobj.io.session_loader import load_session
+
+
+def test_overlap_frames_follow_folder_order_not_clip_time(tmp_path):
+    chunk = tmp_path / "chunk_001_002"
+    frames = chunk / "frames"
+    frames.mkdir(parents=True)
+    cv2.imwrite(str(frames / "frame_000.jpg"), np.zeros((8, 8, 3), dtype=np.uint8))
+    cv2.imwrite(str(frames / "frame_001.jpg"), np.full((8, 8, 3), 255, dtype=np.uint8))
+    np.save(chunk / "poses_full.npy", np.zeros((2, 8, 2), dtype=np.float32))
+    (chunk / "frames_meta.json").write_text(
+        json.dumps(
+            {
+                "export_fps": 6,
+                "frames": [
+                    {
+                        "file": "frame_000.jpg",
+                        "order": 0,
+                        "source_index": 0,
+                        "clip_time_seconds": 12.0,
+                    },
+                    {
+                        "file": "frame_001.jpg",
+                        "order": 1,
+                        "source_index": 1,
+                        "clip_time_seconds": 1.0,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    clip = load_session(tmp_path, only_chunk="chunk_001_002", video_sample_fps=None)
+    assert [fr.image_path.name for fr in clip.frames] == [
+        "frame_000.jpg",
+        "frame_001.jpg",
+    ]
+
+
+def test_folder_filename_wins_over_manifest_order(tmp_path):
+    """El primer JPEG de la carpeta es el que se pinta, aunque su order sea mayor."""
+    chunk = tmp_path / "chunk_001_002"
+    frames = chunk / "frames"
+    frames.mkdir(parents=True)
+    cv2.imwrite(str(frames / "frame_000.jpg"), np.zeros((8, 8, 3), dtype=np.uint8))
+    cv2.imwrite(str(frames / "frame_044.jpg"), np.full((8, 8, 3), 255, dtype=np.uint8))
+    np.save(chunk / "poses_full.npy", np.zeros((45, 8, 2), dtype=np.float32))
+    (chunk / "frames_meta.json").write_text(
+        json.dumps(
+            {
+                "export_fps": 6,
+                "frames": [
+                    {
+                        "file": "frame_044.jpg",
+                        "order": 0,
+                        "source_index": 0,
+                        "clip_time_seconds": 0.0,
+                    },
+                    {
+                        "file": "frame_000.jpg",
+                        "order": 44,
+                        "source_index": 44,
+                        "clip_time_seconds": 7.3,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    clip = load_session(tmp_path, only_chunk="chunk_001_002", video_sample_fps=None)
+    assert [fr.image_path.name for fr in clip.frames] == [
+        "frame_000.jpg",
+        "frame_044.jpg",
+    ]
+    assert clip.frames[0].pose_index == 44

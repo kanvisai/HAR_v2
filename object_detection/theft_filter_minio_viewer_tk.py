@@ -1450,8 +1450,13 @@ class TheftFilterMinioViewer:
             )
         pose_nj = f" · pose_kp={nj}/8" if nj < 8 else ""
         clock = "solape" if overlap else "chunk"
+        folder = ""
+        if not overlap:
+            folder = self._chunk_minio_source.get(cid, "")
+            if folder:
+                folder = f" · {folder}"
         self.video_pos_var.set(
-            f"{cid} f{i + 1}/{len(frames)} · "
+            f"{cid} f{i + 1}/{len(frames)} {jpg_name}{folder} · "
             f"t={t_chunk:.2f}s/{dur_chunk:.1f}s {clock} · sesión {t_sess:.2f}s · "
             f"{v}{har_bit} · {mode}{src_tag}{sync_dbg}{pose_nj}{pose_dbg}"
         )
