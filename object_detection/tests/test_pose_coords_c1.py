@@ -100,21 +100,8 @@ def test_half_scale_chunk_needs_prep_scale():
     assert chunk_pose_needs_prep_scale(poses, sx=2.0, sy=2.0)
 
 
-def test_lower_right_glitch_undoes_double_scale():
-    # Persona centrada guardada ya ×2 (0.42→0.84): x*W la manda a la esquina.
-    row = np.array(
-        [
-            [0.84, 0.86],
-            [0.90, 0.86],
-            [0.82, 0.92],
-            [0.92, 0.92],
-            [0.82, 0.96],
-            [0.90, 0.96],
-            [0.84, 0.98],
-            [0.88, 0.98],
-        ],
-        dtype=np.float64,
-    )
+def test_norm_scales_to_1280x720_without_offset():
+    row = np.tile([0.25, 0.5], (8, 1))
     kpts, _, tag = manifest_pose_row_to_kpts(
         row,
         1280,
@@ -124,9 +111,9 @@ def test_lower_right_glitch_undoes_double_scale():
         chunk_meta={},
         frames_meta_root=None,
     )
-    assert "undo" in tag
-    assert abs(float(kpts[0, 0]) - 0.42 * 1280) < 2
-    assert abs(float(kpts[0, 1]) - 0.43 * 720) < 2
+    assert tag == "video_1280x720"
+    assert abs(float(kpts[0, 0]) - 0.25 * 1280) < 0.1
+    assert abs(float(kpts[0, 1]) - 0.5 * 720) < 0.1
 
 
 def test_true_video_norm_does_not_scale():

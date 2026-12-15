@@ -205,48 +205,17 @@ def manifest_pose_row_to_kpts(
     prep_scale: tuple[float, float] | None = None,
 ) -> tuple[np.ndarray, str, str]:
     """
-    Cada JPEG del manifest → poses_full[source_index] únicamente.
+    Cada JPEG usa ``poses_full[source_index]``.
 
-    Evita desfase temporal (playback en clip_f ≠ si).
-    ``prep_scale`` (sx, sy) corrige npy legacy sin tocar el archivo de C1.
+    El ``.npy`` está en 0–1 del fotograma. Se escala al JPEG decodificado
+    (en este pipeline 1280×720): ``px = x * ancho``, ``py = y * alto``.
+    Sin letterbox, sin ×2 y sin desplazar puntos a mano.
     """
-    original = row
-    if prep_scale is not None:
-        row = scale_pose_row_prep(row, prep_scale[0], prep_scale[1])
-    mode = chunk_npy_coord_mode(
-        pose_space, pose_space_explicit, chunk_meta, frames_meta_root
+    _ = (pose_space, pose_space_explicit, chunk_meta, frames_meta_root, imgsz, prep_scale)
+    kpts = c1_video_normalized_row_to_kpts(
+        row, jpeg_w, jpeg_h, conf_row=conf_row
     )
-    scale_tag = ""
-    if prep_scale is not None:
-        scale_tag = f"_prep×{prep_scale[0]:.2g}"
-    if mode == "c1":
-        kpts = c1_video_normalized_row_to_kpts(
-            row, jpeg_w, jpeg_h, conf_row=conf_row
-        )
-        tag = f"c1_video{scale_tag}"
-    else:
-        kpts, coord_out = hybrid_pose_kpts_with_fallback(
-            row, jpeg_w, jpeg_h, coord_mode=mode, imgsz=imgsz
-        )
-        tag = f"manifest_{coord_out}{scale_tag}"
-    if not kpts_lower_right_glitch(kpts, jpeg_w, jpeg_h):
-        return kpts, "chunk_npy", tag
-    sx, sy = prep_scale or legacy_prep_to_native_scale(
-        chunk_meta, frames_meta_root, jpeg_w=jpeg_w, jpeg_h=jpeg_h
-    )
-    if sx <= 1.05 and sy <= 1.05:
-        return kpts, "chunk_npy", tag
-    # Esquina inferior derecha: las cifras vienen ~×(W/W_prep) de más
-    # (meta video_normalized encima de un .npy ya en 0–1, o al revés).
-    shrunk = scale_pose_row_prep(
-        original, 1.0 / sx, 1.0 / sy, only_unit_interval=False
-    )
-    k2 = c1_video_normalized_row_to_kpts(
-        shrunk, jpeg_w, jpeg_h, conf_row=conf_row
-    )
-    if count_finite_kpts(k2) >= 3 and not kpts_lower_right_glitch(k2, jpeg_w, jpeg_h):
-        return k2, "chunk_npy", f"{tag}_undo×{sx:.2g}"
-    return kpts, "chunk_npy", tag
+    return kpts, "chunk_npy", "video_1280x720"
 
 
 def hybrid_pose_kpts_with_fallback(

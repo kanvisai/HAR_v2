@@ -42,9 +42,7 @@ from handobj.io.pose_frame_overlay import (  # noqa: E402
 from handobj.io.pose_coords import (  # noqa: E402
     choose_manifest_pose_index,
     c1_shoulder_norm,
-    chunk_pose_needs_prep_scale,
     kpts_lower_right_glitch,
-    legacy_prep_to_native_scale,
     manifest_pose_row_to_kpts,
     pose_row_finite_count,
     pose_space_from_meta_detailed,
@@ -183,15 +181,7 @@ def diagnose_chunk_dir(chunk_dir: Path, *, frame: int = 0) -> int:
                 "revisar fix_session_chunk_pose_coords.py --force o republicación C1"
             )
     imgsz = _inference_imgsz(session_dir)
-    sx, sy = legacy_prep_to_native_scale(meta, fm_root, jpeg_w=w, jpeg_h=h)
-    prep_scale = (sx, sy) if chunk_pose_needs_prep_scale(poses, sx=sx, sy=sy) else None
-    if prep_scale:
-        print(
-            f">>> npy en escala de inferencia (no video 0–1): "
-            f"aplicar ×{sx:.2g},×{sy:.2g} antes de px=x*jpeg (sin modificar el .npy)"
-        )
-    else:
-        print(f"prep_scale: no (sx={sx:.2g}, sy={sy:.2g}); proyección directa x*jpeg")
+    print(f"proyección: px = x_norm * {w}, py = y_norm * {h}")
     kpts, source, mode_out = manifest_pose_row_to_kpts(
         poses[si],
         w,
@@ -201,7 +191,6 @@ def diagnose_chunk_dir(chunk_dir: Path, *, frame: int = 0) -> int:
         chunk_meta=meta,
         frames_meta_root=fm_root,
         imgsz=imgsz,
-        prep_scale=prep_scale,
     )
     row_si = poses[si]
     kv = pose_pixel_kpts(row_si, w, h, coord_mode="video", imgsz=imgsz)
