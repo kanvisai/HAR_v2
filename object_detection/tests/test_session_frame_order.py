@@ -78,4 +78,6 @@ def test_folder_filename_wins_over_manifest_order(tmp_path):
         "frame_000.jpg",
         "frame_044.jpg",
     ]
-    assert clip.frames[0].pose_index == 44
+    # source_index 44 es la fila del chunk padre; el npy del solape va por archivo.
+    assert clip.frames[0].pose_index == 0
+    assert clip.frames[1].pose_index == 1
