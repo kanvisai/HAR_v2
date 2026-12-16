@@ -291,6 +291,59 @@ def test_holding_while_entering_pocket_then_empty_is_theft():
     assert result["reason"] == "holding_body_then_empty_same_hand"
 
 
+def test_not_evaluable_pocket_between_hold_and_empty_is_theft():
+    """Como en el visor: objeto, luego bolsillo con HOI no evaluable, luego vacía."""
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    slot = 1.0 / 3.0
+    obs = [
+        Obs(7.83, slot, "H", 0.71, False, body_geom=False),
+        Obs(8.50, slot, "U", 0.0, False, body_geom=True),
+        Obs(10.67, slot, "U", 0.0, False, body_geom=True),
+        Obs(11.33, slot, "E", 0.50, False, body_geom=False),
+    ]
+    result = decide(
+        left=[Obs(f.t, slot, "U", 0.0, False) for f in obs],
+        right=obs,
+        t0=4.0,
+        t1=12.0,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=3.0,
+        chunk_id="chunk_001_002",
+    )
+    assert result["verdict"] == "tentative_theft", result
+    assert result["hands"]["right"]["outcome"] == "TRANSITION"
+    assert result["reason"] == "holding_body_then_empty_same_hand"
+    assert result["confidence"] > cfg.threshold
+
+
+def test_object_lost_then_seen_again_then_pocket_is_theft():
+    """Un vacío breve antes del último objeto no anula el bolsillo posterior."""
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    slot = 1.0 / 3.0
+    obs = [
+        Obs(7.00, slot, "H", 0.79, False, body_geom=False),
+        Obs(7.40, slot, "E", 0.60, False, body_geom=False),
+        Obs(7.83, slot, "H", 0.71, False, body_geom=False),
+        Obs(8.50, slot, "U", 0.0, False, body_geom=True),
+        Obs(11.33, slot, "E", 0.55, False, body_geom=False),
+    ]
+    result = decide(
+        left=[Obs(f.t, slot, "U", 0.0, False) for f in obs],
+        right=obs,
+        t0=4.0,
+        t1=12.0,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=3.0,
+        chunk_id="chunk_001_002",
+    )
+    assert result["verdict"] == "tentative_theft", result
+    assert result["hands"]["right"]["reason"] == "holding_body_then_empty_same_hand"
+
+
 def test_shelf_drop_then_pocket_is_not_theft():
     """Suelta el objeto antes de acercarse al cuerpo; el bolsillo posterior no cuenta."""
     cfg = FilterConfig(single_frame_hold_min_score=0.5)

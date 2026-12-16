@@ -28,6 +28,9 @@ _WRIST = {"left": LW, "right": RW}
 _SHOULDER = {"left": LS, "right": RS}
 _HIP = {"left": LH, "right": RH}
 
+# Mismo corte que la pose (har.pocket_filter.io.MIN_CONF): por debajo, el punto no se usa.
+WRIST_CONF_MIN = 0.50
+
 
 def _xy(kpts: np.ndarray, j: int) -> np.ndarray | None:
     if j < 0 or j >= kpts.shape[0] or not np.isfinite(kpts[j, :2]).all():
@@ -105,17 +108,38 @@ def wrist_torso_clearance_norm(kpts: np.ndarray, wrist_side: str) -> float | Non
 DEFAULT_MAX_CLEARANCE = 0.16
 
 
+def wrist_confidence(kpts: np.ndarray | None, wrist_side: str) -> float | None:
+    """Confianza del keypoint de muñeca. Sin canal de confianza se toma como 1."""
+    if kpts is None or kpts.shape[0] < 8:
+        return None
+    j = _WRIST[wrist_side]
+    if kpts.shape[1] < 3:
+        return 1.0
+    conf = float(kpts[j, 2])
+    if not np.isfinite(conf):
+        return None
+    return conf
+
+
 def wrist_body_contact_strict(
     kpts: np.ndarray | None,
     wrist_side: str,
     *,
     max_clearance: float = DEFAULT_MAX_CLEARANCE,
+    min_wrist_conf: float = WRIST_CONF_MIN,
 ) -> tuple[bool, str, float | None]:
     """
-    True si muñeca en bolsillo o pegada al costado (dentro del trapecio y cerca del flank).
+    True si la muñeca está en el cuerpo: bolsillo, bolsillo contrario o abdomen
+    (pegada al costado, dentro del trapecio).
+
+    HOI-DETR no interviene aquí. Solo cuenta si la confianza de la muñeca
+    llega al umbral de la pose.
     """
     if kpts is None or kpts.shape[0] < 8:
         return False, "sin_pose", None
+    conf = wrist_confidence(kpts, wrist_side)
+    if conf is None or conf < min_wrist_conf:
+        return False, "muñeca_baja", conf
     if wrist_in_pocket(kpts, wrist_side):
         return True, "bolsillo", 0.0
     other = "right" if wrist_side == "left" else "left"

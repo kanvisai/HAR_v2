@@ -258,10 +258,14 @@ def classify_hand_concealment_chain(
     alarm_end: float | None = None,
 ) -> HandResult:
     """
-    Misma mano: objeto, luego el cuerpo mientras aún lo lleva, y después vacía.
+    Misma mano: última vez con objeto, luego el cuerpo, y después vacía.
 
-    Si la mano se vacía antes de acercarse al cuerpo (dejar algo en una
-    estantería), un bolsillo posterior no cuenta.
+    HOI-DETR aporta el objeto y el vacío. El cuerpo lo aporta el esqueleto
+    (bolsillo, abdomen o costado) si la confianza de esa muñeca llega al 50 %.
+    El frame de bolsillo suele ser «no evaluable»: HOI no ve el objeto dentro.
+    Ese frame igual cuenta como acercamiento. Un vacío anterior (el objeto se
+    pierde un momento) no anula el bolsillo de después. Si la mano se vacía
+    y solo entonces va al cuerpo, es dejarlo en otro sitio, no robo.
     """
     alarm_end = t1 if alarm_end is None else alarm_end
     cleaned = _despeckle(frames, cfg)
@@ -289,21 +293,31 @@ def classify_hand_concealment_chain(
     base.c_hold = c_hold
     base.phases = ["holding"]
 
-    empties_after_hold = [
-        f
-        for f in cleaned
-        if f.y == "E" and f.e >= score_min and f.t + 1e-6 >= first_hold_t
-    ]
-    first_release_t = (
-        min(f.t for f in empties_after_hold) if empties_after_hold else None
+    last_hold_t = max(f.t for f in hold_frames)
+    empty_min = cfg.frame_min_evidence
+    empties = [f for f in cleaned if f.y == "E" and f.e >= empty_min]
+    # El vacío que cierra el robo es el primero después de la última vez
+    # que se vio el objeto. Uno anterior no cuenta como «ya lo soltó».
+    empties_before_last = [f for f in empties if f.t < last_hold_t - 1e-6]
+    empties_after_last_hold = [f for f in empties if f.t > last_hold_t + 1e-6]
+    release_t = (
+        min(f.t for f in empties_after_last_hold) if empties_after_last_hold else None
     )
-    # El acercamiento vale si ocurre con el objeto todavía en la mano.
+    # El acercamiento vale en el episodio del último objeto: desde ese
+    # agarre (o el anterior si no hubo un vacío en medio) y antes del vacío.
+    # Un bolsillo de un agarre ya cerrado no se arrastra al siguiente.
+    episode_start = first_hold_t
+    if empties_before_last:
+        cut = max(f.t for f in empties_before_last)
+        episode_holds = [f for f in hold_frames if f.t > cut + 1e-6]
+        if episode_holds:
+            episode_start = min(f.t for f in episode_holds)
     body_frames = [
         f
         for f in cleaned
         if f.body_geom
-        and f.t + 1e-6 >= first_hold_t
-        and (first_release_t is None or f.t < first_release_t - 1e-6)
+        and f.t + 1e-6 >= episode_start
+        and (release_t is None or f.t < release_t - 1e-6)
     ]
     if not body_frames:
         base.outcome = "OPEN_AFTER_HOLD"
@@ -317,16 +331,16 @@ def classify_hand_concealment_chain(
 
     after_body = [f for f in cleaned if f.t + 1e-6 >= t_body]
     holds_after = [f for f in after_body if f.y == "H" and f.e >= score_min]
-    empties_after = [f for f in empties_after_hold if f.t + 1e-6 >= t_body]
+    empties_after = [f for f in empties_after_last_hold if f.t + 1e-6 >= t_body]
 
     if empties_after:
-        # El objeto puede seguir viéndose al entrar al bolsillo.
-        # El vacío tiene que ser posterior a ese acercamiento.
+        # El objeto puede seguir viéndose al entrar al bolsillo, y ese frame
+        # puede ser «no evaluable». El vacío tiene que ser posterior.
         first_empty = min(empties_after, key=lambda f: f.t)
         c_empty = max(f.e for f in empties_after)
         base.outcome = "TRANSITION"
         base.reason = "holding_body_then_empty_same_hand"
-        base.confidence = min(c_hold, c_empty)
+        base.confidence = c_hold
         base.c_empty = c_empty
         base.release_t = t_body
         base.empty_confirm_t = first_empty.t + first_empty.slot

@@ -46,3 +46,14 @@ def test_hand_at_hip_pocket() -> None:
     ok, why, _ = wrist_body_contact_strict(k, "left")
     assert ok is True
     assert "bolsillo" in why or "dist" in why
+
+
+def test_pocket_below_wrist_conf_does_not_count() -> None:
+    k = _kpts_base()
+    k[LW] = [108, 195, 0.49]
+    ok, why, _ = wrist_body_contact_strict(k, "left")
+    assert ok is False
+    assert why == "muñeca_baja"
+    k[LW, 2] = 0.50
+    ok, why, _ = wrist_body_contact_strict(k, "left")
+    assert ok is True
