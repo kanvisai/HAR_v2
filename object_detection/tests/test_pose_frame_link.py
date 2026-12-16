@@ -1,10 +1,12 @@
 from pathlib import Path
 
 from handobj.io.pose_frame_link import (
+    link_keypoints_px_to_kpts,
     link_pose_row_index,
     link_pose_usable,
     load_pose_frame_link_by_file,
 )
+import numpy as np
 
 
 def test_link_row_and_unusable(tmp_path: Path) -> None:
@@ -32,3 +34,14 @@ def test_link_row_and_unusable(tmp_path: Path) -> None:
     assert header["projection_rule_id"] == "video_normalized_v1"
     assert link_pose_row_index(by_file["frame_016.jpg"]) == 32
     assert link_pose_usable(by_file["frame_017.jpg"]) is False
+
+
+def test_link_keypoints_px_array() -> None:
+    row = {
+        "keypoints_px": [[698.5, 248.0], [800, 250]],
+        "jpeg_width": 1280,
+        "jpeg_height": 720,
+    }
+    k = link_keypoints_px_to_kpts(row)
+    assert k is not None
+    assert abs(k[0, 0] - 698.5) < 0.01 and abs(k[0, 1] - 248.0) < 0.01

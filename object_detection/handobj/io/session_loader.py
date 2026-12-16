@@ -39,6 +39,7 @@ from handobj.io.pose_coords import (  # noqa: E402
 )
 from handobj.io.pose_frame_link import (  # noqa: E402
     link_jpeg_size,
+    link_keypoints_px_to_kpts,
     link_pose_row_index,
     link_pose_usable,
     link_prep_size,
@@ -538,6 +539,7 @@ def load_session(
         ordered_entries = _entries_in_folder_order(chunk_dir, manifest)
         span = is_span_chunk_id(logical_cid)
         pose_stride = _overlap_pose_stride(ordered_entries, len(poses)) if span else 1
+        use_pose_frame_link = bool(link_by_file)
         for entry in ordered_entries:
             fname = entry.get("file")
             if not fname:
@@ -553,57 +555,93 @@ def load_session(
             if bgr is None:
                 continue
             h, w = bgr.shape[:2]
-            link_row_early = link_by_file.get(str(fname))
-            link_size = link_jpeg_size(link_row_early)
+            link_row = link_by_file.get(str(fname))
+            link_size = link_jpeg_size(link_row)
             if link_size is not None:
                 w, h = link_size
-            # Solape: fila 0 = primer JPEG. El paso (2, 4, …) sale del
-            # source_index. El pose_frame_link no se usa: su fila es la del
-            # chunk padre y arranca el esqueleto a mitad del array.
-            if span:
-                folder_i = int(entry.get("folder_index", 0))
-                pi = folder_i * pose_stride
-                if pi >= len(poses):
-                    pi = len(poses) - 1
-                if pi < 0:
+            blank_kpts = np.full((8, 3), np.nan, dtype=np.float64)
+            link_i = link_pose_row_index(link_row)
+            if use_pose_frame_link:
+                if link_row is None or link_i is None:
                     pi = 0
-                manifest_si = pi
-                row_note = f"overlap poses_full[jpeg*{pose_stride}]"
-            else:
-                pi, manifest_si, row_note = choose_manifest_pose_index(
-                    entry,
-                    poses,
-                    allow_order_fallback=pose_order_fallback_if_si_empty,
-                )
-                link_row = link_by_file.get(str(fname))
-                link_i = link_pose_row_index(link_row)
-                if link_i is not None and 0 <= link_i < len(poses):
-                    pi = link_i
+                    manifest_si = 0
+                    row_note = "pose_frame_link missing entry"
+                    kpts = blank_kpts.copy()
+                    pose_source = "pose_frame_link"
+                    projection = "missing"
+                    row_si = poses[pi]
+                else:
+                    pi = int(np.clip(link_i, 0, len(poses) - 1))
+                    manifest_si = pi
                     row_note = f"pose_frame_link row={link_i}"
                     if link_rule:
                         row_note = f"{row_note} {link_rule}"
+                    conf_row = (
+                        chunk_conf[pi]
+                        if chunk_conf is not None and 0 <= pi < len(chunk_conf)
+                        else None
+                    )
+                    kpts_px = link_keypoints_px_to_kpts(link_row)
+                    if kpts_px is not None:
+                        kpts = kpts_px
+                        pose_source = "pose_frame_link"
+                        projection = "keypoints_px"
+                        conf_row = None
+                        row_si = poses[pi]
+                    else:
+                        row_si = poses[pi]
+                        kpts, pose_source, projection = manifest_pose_row_to_kpts(
+                            row_si,
+                            w,
+                            h,
+                            pose_space=pose_space,
+                            pose_space_explicit=pose_space_explicit,
+                            chunk_meta=chunk_meta,
+                            frames_meta_root=fm_dict,
+                            imgsz=imgsz,
+                            conf_row=conf_row,
+                            chunk_dir_name=storage_name,
+                            projection_rule_id=link_rule,
+                            prep_wh=link_prep,
+                        )
+            else:
+                if span:
+                    folder_i = int(entry.get("folder_index", 0))
+                    pi = folder_i * pose_stride
+                    if pi >= len(poses):
+                        pi = len(poses) - 1
+                    if pi < 0:
+                        pi = 0
+                    manifest_si = pi
+                    row_note = f"overlap poses_full[jpeg*{pose_stride}]"
+                else:
+                    pi, manifest_si, row_note = choose_manifest_pose_index(
+                        entry,
+                        poses,
+                        allow_order_fallback=pose_order_fallback_if_si_empty,
+                    )
+                conf_row = (
+                    chunk_conf[pi]
+                    if chunk_conf is not None and 0 <= pi < len(chunk_conf)
+                    else None
+                )
+                row_si = poses[pi]
+                kpts, pose_source, projection = manifest_pose_row_to_kpts(
+                    row_si,
+                    w,
+                    h,
+                    pose_space=pose_space,
+                    pose_space_explicit=pose_space_explicit,
+                    chunk_meta=chunk_meta,
+                    frames_meta_root=fm_dict,
+                    imgsz=imgsz,
+                    conf_row=conf_row,
+                    chunk_dir_name=storage_name,
+                    projection_rule_id=link_rule,
+                    prep_wh=link_prep,
+                )
             vi = jpeg_video_frame_index(chunk_meta, entry, video_fps=video_fps)
             pose_gi = pose_global_sequence_id(chunk_meta, manifest_si)
-            conf_row = (
-                chunk_conf[pi]
-                if chunk_conf is not None and 0 <= pi < len(chunk_conf)
-                else None
-            )
-            row_si = poses[pi]
-            kpts, pose_source, projection = manifest_pose_row_to_kpts(
-                row_si,
-                w,
-                h,
-                pose_space=pose_space,
-                pose_space_explicit=pose_space_explicit,
-                chunk_meta=chunk_meta,
-                frames_meta_root=fm_dict,
-                imgsz=imgsz,
-                conf_row=conf_row,
-                chunk_dir_name=storage_name,
-                projection_rule_id=link_rule,
-                prep_wh=link_prep,
-            )
             coord_mode = projection.replace("manifest_", "").replace("c1_", "")
             if projection == "c1_video":
                 coord_mode = "video"
@@ -636,13 +674,15 @@ def load_session(
                 and 0 <= pi < len(chunk_valid)
                 and not bool(chunk_valid[pi])
                 and pose_source == "chunk_npy"
+                and projection != "keypoints_px"
             ):
                 kpts = np.full((8, 3), np.nan, dtype=np.float64)
-            if not span:
-                link_ok = link_pose_usable(link_by_file.get(str(fname)))
+            if use_pose_frame_link:
+                link_ok = link_pose_usable(link_row)
                 if link_ok is False:
                     kpts = np.full((8, 3), np.nan, dtype=np.float64)
                     dbg = f"{dbg} pose_frame_link pose_usable=false"
+            elif not span:
                 ov_row = overlay_by_file.get(str(fname))
                 usable = overlay_pose_usable(ov_row)
                 if usable is False:

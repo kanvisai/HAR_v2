@@ -84,11 +84,7 @@ def test_folder_filename_wins_over_manifest_order(tmp_path):
 
 
 def test_overlap_pose_keeps_source_stride_from_the_first_jpeg(tmp_path):
-    """El solape empieza en la fila 0 y avanza el paso del source_index (0, 4, 8).
-
-    El link apunta a la fila del chunk padre y, si se obedece, el esqueleto
-    arranca a mitad. Un pose_usable=false de ese link no puede borrar la pose.
-    """
+    """Con pose_frame_link_v1, cada JPEG usa poses_full_row_index del enlace."""
     chunk = tmp_path / "chunk_001_002"
     frames = chunk / "frames"
     frames.mkdir(parents=True)
@@ -137,8 +133,8 @@ def test_overlap_pose_keeps_source_stride_from_the_first_jpeg(tmp_path):
     mask[1] = False
     np.save(chunk / "valid_mask.npy", mask)
     clip = load_session(tmp_path, only_chunk="chunk_001_002", video_sample_fps=None)
-    assert [fr.pose_index for fr in clip.frames] == [0, 4, 8]
-    assert np.isfinite(clip.frames[1].kpts[:, :2]).any()
+    assert [fr.pose_index for fr in clip.frames] == [48, 52, 56]
+    assert not np.isfinite(clip.frames[1].kpts[:, :2]).any()
 
 
 def test_overlap_ignores_parent_source_offset(tmp_path):

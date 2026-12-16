@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 DEFAULT_FILENAME = "pose_frame_link_v1.json"
 RULE_VIDEO_NORMALIZED_V1 = "video_normalized_v1"
 RULE_LEGACY_INFER_V1 = "legacy_infer_xy_over_native_wh_v1"
@@ -98,3 +100,34 @@ def link_jpeg_size(row: dict[str, Any] | None) -> tuple[int, int] | None:
     if w <= 0 or h <= 0:
         return None
     return w, h
+
+
+def link_keypoints_px_to_kpts(row: dict[str, Any] | None) -> np.ndarray | None:
+    """``keypoints_px`` del enlace: 8 joints en píxeles del bitmap (sin reescalar)."""
+    if not row:
+        return None
+    raw = row.get("keypoints_px")
+    if not isinstance(raw, list) or not raw:
+        return None
+    out = np.full((8, 3), np.nan, dtype=np.float64)
+    for j, pt in enumerate(raw[:8]):
+        if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+            continue
+        try:
+            x, y = float(pt[0]), float(pt[1])
+        except (TypeError, ValueError):
+            continue
+        if not (np.isfinite(x) and np.isfinite(y)):
+            continue
+        conf = 1.0
+        if len(pt) >= 3:
+            try:
+                c = float(pt[2])
+                if np.isfinite(c):
+                    conf = c
+            except (TypeError, ValueError):
+                pass
+        out[j, 0], out[j, 1], out[j, 2] = x, y, conf
+    if not np.isfinite(out[:, :2]).any():
+        return None
+    return out
