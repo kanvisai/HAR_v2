@@ -393,7 +393,14 @@ class TheftFilterMinioViewer:
         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
-        ttk.Label(left, text="Resumen HAR + manos").pack(anchor="w")
+        summary_hdr = ttk.Frame(left)
+        summary_hdr.pack(fill=tk.X, anchor="w")
+        ttk.Label(summary_hdr, text="Resumen HAR + manos").pack(side=tk.LEFT)
+        ttk.Button(
+            summary_hdr,
+            text="Copiar todo al portapapeles",
+            command=self._copy_summary_to_clipboard,
+        ).pack(side=tk.RIGHT, padx=(8, 0))
         self.summary_txt = tk.Text(
             left,
             height=6,
@@ -495,6 +502,26 @@ class TheftFilterMinioViewer:
 
     def _set_status(self, msg: str) -> None:
         self.status_var.set(msg)
+
+    def _copy_summary_to_clipboard(self) -> None:
+        """Resumen HAR, manos, traza por frame y notas del panel superior."""
+        text = self.summary_txt.get("1.0", tk.END).strip()
+        if not text:
+            messagebox.showinfo(
+                "Copiar resumen",
+                "No hay texto. Selecciona un chunk y ejecuta el filtro (o abre un solape).",
+            )
+            return
+        try:
+            self.master.clipboard_clear()
+            self.master.clipboard_append(text)
+            self.master.update_idletasks()
+        except tk.TclError as exc:
+            messagebox.showerror("Copiar resumen", f"No se pudo copiar:\n{exc}")
+            return
+        self._set_status(
+            f"Resumen copiado al portapapeles ({len(text)} caracteres)."
+        )
 
     def _ui(self, fn):
         self.master.after(0, fn)
