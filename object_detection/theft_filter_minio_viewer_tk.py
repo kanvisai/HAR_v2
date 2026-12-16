@@ -365,7 +365,13 @@ class TheftFilterMinioViewer:
             tree_wrap, columns=cols, show="headings", height=11, selectmode="browse"
         )
         self.tree.tag_configure("overlap", foreground="#ffb347")
+        self.tree.tag_configure("overlap_theft", foreground="#ff6b6b")
         self.tree.tag_configure("chunk_fixed", foreground="#7cfc7c")
+        self.tree.tag_configure(
+            "tentative_theft",
+            foreground="#ff6b6b",
+            background="#2a1518",
+        )
         widths = {
             "chunk": 72,
             "src": 44,
@@ -535,9 +541,18 @@ class TheftFilterMinioViewer:
         return "—"
 
     def _chunk_tree_tags(self, chunk_id: str) -> tuple[str, ...]:
+        res = self._results.get(chunk_id)
+        if res and str(res.verdict or "") == "tentative_theft":
+            return ("tentative_theft",)
         if self._source_short(chunk_id) == "fixed":
             return ("chunk_fixed",)
         return ()
+
+    def _overlap_row_tags(self, pair: OverlapPair) -> tuple[str, ...]:
+        cols = overlap_tree_columns(pair, self._results)
+        if cols[1] and "robo" in str(cols[1]):
+            return ("overlap_theft",)
+        return ("overlap",)
 
     def _update_pose_source_banner(self) -> None:
         if not self._chunks:
@@ -773,7 +788,13 @@ class TheftFilterMinioViewer:
             oid = overlap_row_id(pair)
             cols = overlap_tree_columns(pair, self._results)
             padded = (cols[0], "—") + cols[1:]
-            self.tree.insert("", tk.END, iid=oid, values=padded, tags=("overlap",))
+            self.tree.insert(
+                "",
+                tk.END,
+                iid=oid,
+                values=padded,
+                tags=self._overlap_row_tags(pair),
+            )
         if sel_keep and self.tree.exists(sel_keep):
             self.tree.selection_set(sel_keep)
         elif self._chunks:
@@ -786,7 +807,11 @@ class TheftFilterMinioViewer:
                 continue
             cols = overlap_tree_columns(pair, self._results)
             padded = (cols[0], "—") + cols[1:]
-            self.tree.item(oid, values=padded)
+            self.tree.item(
+                oid,
+                values=padded,
+                tags=self._overlap_row_tags(pair),
+            )
         for cid in self._chunks:
             if self.tree.exists(cid):
                 self.tree.item(
