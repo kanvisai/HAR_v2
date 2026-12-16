@@ -23,6 +23,20 @@ def json_detail_from_env(*, default: JsonDetail = "minimal") -> JsonDetail:
     return normalize_json_detail(os.environ.get("THEFT_FILTER_JSON_DETAIL"), default=default)
 
 
+def slim_frame_trace(trace: dict[str, Any], *, detail: JsonDetail) -> dict[str, Any]:
+    if detail == "full":
+        return trace
+    out: dict[str, Any] = {
+        "schema": trace.get("schema"),
+        "chunk_id": trace.get("chunk_id"),
+        "lines": trace.get("lines"),
+        "filter_result": trace.get("filter_result"),
+    }
+    if detail == "standard":
+        out["frames"] = trace.get("frames")
+    return out
+
+
 def slim_lab_overlay(lab: dict[str, Any]) -> dict[str, Any]:
     """Drop per-frame pose tensors; replay uses JPEG + poses from disk."""
     out = dict(lab)
@@ -114,6 +128,9 @@ def apply_json_detail(body: dict[str, Any], detail: JsonDetail) -> dict[str, Any
     lab = out.get("lab_overlay")
     if isinstance(lab, dict):
         out["lab_overlay"] = slim_lab_overlay(lab)
+    ft = out.get("frame_trace")
+    if isinstance(ft, dict):
+        out["frame_trace"] = slim_frame_trace(ft, detail=detail)
     if detail == "minimal":
         out.pop("parameters", None)
         if out.get("verdict") not in ("indeterminate",):

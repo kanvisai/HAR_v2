@@ -1007,6 +1007,18 @@ class TheftFilterMinioViewer:
         har_tag = "har_yes" if res.har_approach else ("har_no" if res.har_approach is False else "har_unk")
         self.summary_txt.insert(tk.END, har_block + "\n\n", har_tag)
         self.summary_txt.insert(tk.END, _hands_summary(res.filter_body))
+        ft = (res.filter_body or {}).get("frame_trace") or {}
+        trace_lines = ft.get("lines") if isinstance(ft, dict) else None
+        log_path = (res.filter_body or {}).get("frame_trace_log")
+        if log_path:
+            self.summary_txt.insert(
+                tk.END,
+                f"\n\nLog frame-a-frame (servidor): {log_path}\n",
+            )
+        if isinstance(trace_lines, list) and trace_lines:
+            self.summary_txt.insert(tk.END, "\n--- Traza por frame (filtro) ---\n")
+            for line in trace_lines:
+                self.summary_txt.insert(tk.END, f"{line}\n")
         if res.overlap_next is not None:
             self.summary_txt.insert(
                 tk.END,

@@ -433,10 +433,10 @@ def run_chunk(
             ),
         },
     }
+    har_raw = har_payload.get("har_v3")
     if lab_overlay:
         from theft_filter.lab_overlay import build_lab_overlay
 
-        har_raw = har_payload.get("har_v3")
         result["lab_overlay"] = build_lab_overlay(
             alarm_analysis,
             chunk_id=chunk_dir.name,
@@ -444,6 +444,32 @@ def run_chunk(
             har_v3_raw=har_raw,
             include_pose=detail == "full",
         )
+    from theft_filter.frame_trace import (
+        build_frame_trace,
+        emit_frame_trace,
+        frame_trace_enabled,
+    )
+
+    trace_summary = {
+        "verdict": result.get("verdict"),
+        "reason": result.get("reason"),
+        "confidence": result.get("confidence"),
+        "hands": result.get("hands"),
+        "alarm_window": result.get("alarm_window"),
+    }
+    frame_trace = build_frame_trace(
+        alarm_analysis,
+        left,
+        right,
+        chunk_id=logical_chunk,
+        har_v3_raw=har_raw,
+        filter_summary=trace_summary,
+    )
+    result["frame_trace"] = frame_trace
+    if frame_trace_enabled():
+        log_written = emit_frame_trace(frame_trace, chunk_dir=chunk_dir)
+        if log_written is not None:
+            result["frame_trace_log"] = str(log_written)
     result["exit_code"] = 0
     payload = apply_json_detail(result, detail)
     payload["exit_code"] = result["exit_code"]
