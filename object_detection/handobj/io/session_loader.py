@@ -417,6 +417,34 @@ def _entries_in_folder_order(chunk_dir: Path, manifest: list[dict]) -> list[dict
     return entries
 
 
+def _overlap_pose_stride(entries: list[dict], n_poses: int) -> int:
+    """Paso de fila de pose por cada JPEG del solape.
+
+    El ``poses_full.npy`` del solape empieza en el primer JPEG, pero va más
+    rápido que las fotos (p. ej. 12 Hz frente a 3 fps: ``source_index`` 0, 4, 8…).
+    Usar el número de archivo deja el esqueleto atrás y lo mete en filas vacías.
+    El salto se lee del ``source_index``; no se usa su origen si apunta a la
+    mitad del array (índice del chunk padre).
+    """
+    if n_poses <= 1 or len(entries) <= 1:
+        return 1
+    indices: list[int] = []
+    for entry in entries:
+        raw = entry.get("source_index")
+        if raw is None:
+            return 1
+        indices.append(int(raw))
+    deltas = [b - a for a, b in zip(indices, indices[1:])]
+    if not deltas or any(delta < 1 for delta in deltas):
+        return 1
+    step = deltas[0]
+    if any(delta != step for delta in deltas):
+        return 1
+    if (len(entries) - 1) * step >= n_poses:
+        return 1
+    return step
+
+
 def _load_manifest(chunk_dir: Path) -> tuple[list[dict], float, dict | None]:
     p = chunk_dir / "frames_meta.json"
     if not p.is_file():
@@ -507,7 +535,10 @@ def load_session(
         link_rule = str(link_header.get("projection_rule_id") or "")
         link_prep = link_prep_size(link_header)
 
-        for entry in _entries_in_folder_order(chunk_dir, manifest):
+        ordered_entries = _entries_in_folder_order(chunk_dir, manifest)
+        span = is_span_chunk_id(logical_cid)
+        pose_stride = _overlap_pose_stride(ordered_entries, len(poses)) if span else 1
+        for entry in ordered_entries:
             fname = entry.get("file")
             if not fname:
                 continue
@@ -526,15 +557,18 @@ def load_session(
             link_size = link_jpeg_size(link_row_early)
             if link_size is not None:
                 w, h = link_size
-            # Solape: el poses_full.npy de ESA carpeta empieza en el primer JPEG
-            # (la persona que se va). source_index y el link van de 4 en 4 sobre
-            # el mismo array (frame_022 → fila 88) y a mitad del clip ya es la
-            # vuelta. La fila que sigue al JPEG es su puesto en la carpeta.
-            if is_span_chunk_id(logical_cid):
+            # Solape: fila 0 = primer JPEG. El paso (2, 4, …) sale del
+            # source_index. El pose_frame_link no se usa: su fila es la del
+            # chunk padre y arranca el esqueleto a mitad del array.
+            if span:
                 folder_i = int(entry.get("folder_index", 0))
-                pi = int(np.clip(folder_i, 0, len(poses) - 1))
+                pi = folder_i * pose_stride
+                if pi >= len(poses):
+                    pi = len(poses) - 1
+                if pi < 0:
+                    pi = 0
                 manifest_si = pi
-                row_note = "overlap poses_full[jpeg]"
+                row_note = f"overlap poses_full[jpeg*{pose_stride}]"
             else:
                 pi, manifest_si, row_note = choose_manifest_pose_index(
                     entry,
@@ -604,16 +638,17 @@ def load_session(
                 and pose_source == "chunk_npy"
             ):
                 kpts = np.full((8, 3), np.nan, dtype=np.float64)
-            link_ok = link_pose_usable(link_by_file.get(str(fname)))
-            if link_ok is False:
-                kpts = np.full((8, 3), np.nan, dtype=np.float64)
-                dbg = f"{dbg} pose_frame_link pose_usable=false"
-            ov_row = overlay_by_file.get(str(fname))
-            usable = overlay_pose_usable(ov_row)
-            if usable is False:
-                kpts = np.full((8, 3), np.nan, dtype=np.float64)
-                fk = ov_row.get("finite_kp_count") if ov_row else None
-                dbg = f"{dbg} overlay_v1 pose_usable=false finite_kp={fk}"
+            if not span:
+                link_ok = link_pose_usable(link_by_file.get(str(fname)))
+                if link_ok is False:
+                    kpts = np.full((8, 3), np.nan, dtype=np.float64)
+                    dbg = f"{dbg} pose_frame_link pose_usable=false"
+                ov_row = overlay_by_file.get(str(fname))
+                usable = overlay_pose_usable(ov_row)
+                if usable is False:
+                    kpts = np.full((8, 3), np.nan, dtype=np.float64)
+                    fk = ov_row.get("finite_kp_count") if ov_row else None
+                    dbg = f"{dbg} overlay_v1 pose_usable=false finite_kp={fk}"
             bbox = person_bbox_from_kpts(kpts, w, h)
             ts_ms = frame_ts_ms(
                 entry,

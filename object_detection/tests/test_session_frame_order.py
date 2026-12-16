@@ -83,8 +83,12 @@ def test_folder_filename_wins_over_manifest_order(tmp_path):
     assert clip.frames[1].pose_index == 1
 
 
-def test_overlap_pose_starts_at_the_npy_not_source_index(tmp_path):
-    """source_index 0,4,8… y el link no adelantan el esqueleto a la vuelta."""
+def test_overlap_pose_keeps_source_stride_from_the_first_jpeg(tmp_path):
+    """El solape empieza en la fila 0 y avanza el paso del source_index (0, 4, 8).
+
+    El link apunta a la fila del chunk padre y, si se obedece, el esqueleto
+    arranca a mitad. Un pose_usable=false de ese link no puede borrar la pose.
+    """
     chunk = tmp_path / "chunk_001_002"
     frames = chunk / "frames"
     frames.mkdir(parents=True)
@@ -121,7 +125,43 @@ def test_overlap_pose_starts_at_the_npy_not_source_index(tmp_path):
                     {
                         "file": f"frame_{i:03d}.jpg",
                         "poses_full_row_index": 48 + i * 4,
-                        "pose_usable": True,
+                        "pose_usable": False,
+                    }
+                    for i in range(3)
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    mask = np.ones(97, dtype=bool)
+    mask[1] = False
+    np.save(chunk / "valid_mask.npy", mask)
+    clip = load_session(tmp_path, only_chunk="chunk_001_002", video_sample_fps=None)
+    assert [fr.pose_index for fr in clip.frames] == [0, 4, 8]
+    assert np.isfinite(clip.frames[1].kpts[:, :2]).any()
+
+
+def test_overlap_ignores_parent_source_offset(tmp_path):
+    """Si source_index empieza en 48, 52, 56, la fila local sigue siendo 0, 4, 8."""
+    chunk = tmp_path / "chunk_001_002"
+    frames = chunk / "frames"
+    frames.mkdir(parents=True)
+    for i in range(3):
+        cv2.imwrite(
+            str(frames / f"frame_{i:03d}.jpg"),
+            np.zeros((8, 8, 3), dtype=np.uint8),
+        )
+    np.save(chunk / "poses_full.npy", np.zeros((97, 8, 2), dtype=np.float32))
+    (chunk / "frames_meta.json").write_text(
+        json.dumps(
+            {
+                "export_fps": 3,
+                "frames": [
+                    {
+                        "file": f"frame_{i:03d}.jpg",
+                        "order": i,
+                        "source_index": 48 + i * 4,
+                        "clip_time_seconds": 4.0 + i / 3.0,
                     }
                     for i in range(3)
                 ],
@@ -130,7 +170,7 @@ def test_overlap_pose_starts_at_the_npy_not_source_index(tmp_path):
         encoding="utf-8",
     )
     clip = load_session(tmp_path, only_chunk="chunk_001_002", video_sample_fps=None)
-    assert [fr.pose_index for fr in clip.frames] == [0, 1, 2]
+    assert [fr.pose_index for fr in clip.frames] == [0, 4, 8]
 
 
 def test_normal_chunk_still_uses_source_index(tmp_path):
