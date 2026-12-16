@@ -396,6 +396,11 @@ def classify_hand_concealment_chain(
     releases_after_body = [
         f for f in vis_empties_after_hold if f.frame_i > body_i
     ]
+    last_obs = max(cleaned, key=lambda f: f.frame_i)
+    if last_obs.y == "H" and last_obs.e >= hold_min:
+        releases_after_body = [
+            f for f in releases_after_body if f.frame_i > last_obs.frame_i
+        ]
     if releases_after_body:
         first_empty = min(releases_after_body, key=lambda f: f.t)
         c_empty = max(f.e for f in releases_after_body)
@@ -412,6 +417,11 @@ def classify_hand_concealment_chain(
         base.release_zone = _release_zone(on_body, cfg)
         if first_empty.t >= alarm_end - cfg.time_eps_s:
             base.reason = "holding_body_then_empty_same_hand_next_chunk"
+        return base
+    if last_obs.y == "H" and last_obs.e >= hold_min:
+        base.outcome = "STILL_HOLDING"
+        base.reason = "chunk_ended_still_holding"
+        base.confidence = c_hold
         return base
 
     holds_after_body = [
@@ -725,12 +735,16 @@ def decide(
     if har.state == "approach" and not har.events:
         limitations.append("approach_timing_unavailable")
 
-    lookahead = [
-        h
-        for h, res in hands.items()
-        if res.outcome in ("TRANSITION", "OPEN_AFTER_HOLD")
-    ]
     next_meta = {"status": "not_needed", "return_detected": False}
+    if not cfg.concealment_chain:
+        lookahead = [
+            h
+            for h, res in hands.items()
+            if res.outcome in ("TRANSITION", "OPEN_AFTER_HOLD")
+        ]
+    else:
+        lookahead = []
+        limitations.append("concealment_chunk_isolated_no_lookahead")
     if lookahead:
         if next_status in ("not_ready", "auto"):
             thefts = [hands[h] for h in lookahead if hands[h].outcome == "TRANSITION"]
@@ -796,8 +810,7 @@ def decide(
                     alarm_end=alarm_end,
                 )
             _transfer(hands, merged, cfg)
-            if not cfg.concealment_chain:
-                _link_approach(hands, har, cfg)
+            _link_approach(hands, har, cfg)
             next_meta = {
                 "status": "examined",
                 "return_detected": any(

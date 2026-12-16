@@ -349,22 +349,27 @@ def run_chunk(
     )
     har_v3_s = time.perf_counter() - t0_har
 
-    status = next_status or "auto"
-    next_dir = next_chunk_dir
-    if status == "auto":
-        found = sibling_next_chunk(chunk_dir)
-        if found is not None:
-            next_dir = found
-            status = "ready"
-        else:
-            status = "not_ready"
-    elif next_dir is not None and status in (None, "ready"):
-        status = "ready"
-
     next_left: list[Obs] | None = None
     next_right: list[Obs] | None = None
     next_hoi_analyze_s = 0.0
-    if status == "ready" and next_dir is not None:
+    if cfg.concealment_chain:
+        # Cada chunk / solape se evalúa solo; no HOI ni timeline del chunk N+1.
+        status = "not_needed"
+        next_dir = None
+    else:
+        status = next_status or "auto"
+        next_dir = next_chunk_dir
+        if status == "auto":
+            found = sibling_next_chunk(chunk_dir)
+            if found is not None:
+                next_dir = found
+                status = "ready"
+            else:
+                status = "not_ready"
+        elif next_dir is not None and status in (None, "ready"):
+            status = "ready"
+
+    if status == "ready" and next_dir is not None and not cfg.concealment_chain:
         try:
             nxt = resolve_chunk_dir(next_dir)
             next_clip = load_session(nxt.parent, only_chunk=nxt.name, video_sample_fps=None)
@@ -404,7 +409,9 @@ def run_chunk(
         cfg=cfg,
         next_left=next_left,
         next_right=next_right,
-        next_status=status if status != "auto" else "not_ready",
+        next_status="not_needed" if cfg.concealment_chain else (
+            status if status != "auto" else "not_ready"
+        ),
         export_fps=fps,
         chunk_id=chunk_dir.name,
         label_only=label_only,

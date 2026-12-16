@@ -330,6 +330,38 @@ def test_holding_while_entering_pocket_then_empty_is_theft():
     assert result["reason"] == "holding_body_then_empty_same_hand"
 
 
+def test_chunk_ends_still_holding_not_theft_despite_early_empty():
+    """Vacío al mid-chunk y objeto al cierre: no robo en este chunk (sin vacío tras el último H)."""
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    fps = 6.0
+    slot = 1.0 / fps
+    n = 48
+    right = [
+        Obs(i * slot, slot, "U", 0.0, False, False, True, i) for i in range(n)
+    ]
+    right[28] = Obs(28 * slot, slot, "E", 1.0, False, False, True, 28)
+    right[29] = Obs(29 * slot, slot, "E", 1.0, False, False, True, 29)
+    for i in range(40, n):
+        right[i] = Obs(i * slot, slot, "H", 0.78, False, False, True, i)
+    result = decide(
+        left=[Obs(i * slot, slot, "U", 0.0, False, frame_i=i) for i in range(n)],
+        right=right,
+        t0=0.0,
+        t1=n * slot,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="not_needed",
+        export_fps=fps,
+        chunk_id="chunk_001",
+    )
+    assert result["verdict"] != "tentative_theft", result
+    assert result["hands"]["right"]["reason"] in (
+        "no_body_approach_same_hand",
+        "chunk_ended_still_holding",
+        "empty_not_confirmed_after_body",
+    )
+
+
 def test_hold_then_pocket_on_last_frame_only_is_not_theft():
     """Objeto en un frame y bolsillo en el último: sin frame vacío posterior → no robo."""
     cfg = FilterConfig(single_frame_hold_min_score=0.5)
