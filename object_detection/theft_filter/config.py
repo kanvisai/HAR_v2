@@ -49,7 +49,7 @@ class FilterConfig:
     at_body_fraction_high: float = 0.80
     at_body_fraction_low: float = 0.20
 
-    # Piloto: objeto ≥50 % → cuerpo (geom) → vacío visible sin objeto.
+    # Piloto: objeto ≥50 % → cuerpo (geom) → vacío visible; orden = índice JPEG (N/s).
     concealment_chain: bool = True
     approach_causal_link_when_chain: bool = False
     # Paso 3: HOI empty con muñeca visible.

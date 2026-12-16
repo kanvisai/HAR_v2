@@ -318,6 +318,63 @@ def test_holding_while_entering_pocket_then_empty_is_theft():
     assert result["reason"] == "holding_body_then_empty_same_hand"
 
 
+def test_concealment_uses_folder_order_when_clip_time_wraps():
+    """Como chunk_001_002: tras frame_023 clip_time vuelve a 0 pero el robo sigue en orden JPEG."""
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    fps = 3.0
+    slot = 1.0 / fps
+    clip_ts = [7.0 + i * (1.0 / 6.0) for i in range(8)] + [i * 0.1667 for i in range(5)]
+    spec = (
+        [("H", False, 0.79)] * 4
+        + [("U", True, 0.0)] * 2
+        + [("U", True, 0.0)] * 2
+        + [("E", False, 0.80)] * 5
+    )
+    obs = [
+        Obs(
+            clip_ts[i],
+            slot,
+            y,
+            e,
+            False,
+            body_geom=bg,
+            wrist_visible=(y == "E"),
+        )
+        for i, (y, bg, e) in enumerate(spec)
+    ]
+    # Sin arreglo: t del vacío (0.3) < último hold (7.x) → no robo
+    bad = decide(
+        left=[Obs(f.t, slot, "U", 0.0, False) for f in obs],
+        right=obs,
+        t0=0.0,
+        t1=clip_ts[-1] + slot,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+        chunk_id="wrap_clip_t",
+    )
+    assert bad["verdict"] != "tentative_theft", bad
+    fixed = [
+        Obs(i * slot, slot, o.y, o.e, o.on_body, o.body_geom, o.wrist_visible)
+        for i, o in enumerate(obs)
+    ]
+    t1 = (len(fixed) - 1) * slot + slot
+    good = decide(
+        left=[Obs(f.t, slot, "U", 0.0, False) for f in fixed],
+        right=fixed,
+        t0=0.0,
+        t1=t1,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+        chunk_id="wrap_playback",
+    )
+    assert good["verdict"] == "tentative_theft", good
+    assert good["hands"]["right"]["reason"] == "holding_body_then_empty_same_hand"
+
+
 def test_not_evaluable_pocket_between_hold_and_empty_is_theft():
     """Como en el visor: objeto, luego bolsillo con HOI no evaluable, luego vacía."""
     cfg = FilterConfig(single_frame_hold_min_score=0.5)

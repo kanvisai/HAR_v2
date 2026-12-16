@@ -60,6 +60,7 @@ def build_frame_trace(
     chunk_id: str,
     har_v3_raw: Any,
     filter_summary: dict[str, Any] | None = None,
+    filter_uses_playback_time: bool = False,
 ) -> dict[str, Any]:
     """Una línea legible por frame + filas estructuradas (visor + cadena del filtro)."""
     har_events: list[dict[str, Any]] = []
@@ -123,8 +124,14 @@ def build_frame_trace(
         row["body_geom_bits"] = geom_bits
         fl = row["left"]["filter"]
         frf = row["right"]["filter"]
+        fi = lo.frame_i if lo is not None else (ro.frame_i if ro is not None else i)
+        filt_t = lo.t if lo is not None else (ro.t if ro is not None else ts_s)
+        if filter_uses_playback_time:
+            t_note = f"f={fi} clip_t={ts_s}s seq_t={round(filt_t, 4)}s"
+        else:
+            t_note = f"t={ts_s}s"
         line = (
-            f"[{i + 1}/{n}] t={ts_s}s {_jpeg_name(fr)} | {headline} | {body_line} | "
+            f"[{i + 1}/{n}] {t_note} {_jpeg_name(fr)} | {headline} | {body_line} | "
             f"{l_title} · {r_title} | "
             f"filtro L={fl.get('y', '?')}/{fl.get('e', 0)} "
             f"geom={int(fl.get('body_geom', False))} vis={int(fl.get('wrist_visible', False))} | "
@@ -140,6 +147,7 @@ def build_frame_trace(
     out: dict[str, Any] = {
         "schema": "theft_filter_frame_trace_v1",
         "chunk_id": chunk_id,
+        "filter_uses_playback_time": filter_uses_playback_time,
         "frames": frames,
         "lines": lines,
     }

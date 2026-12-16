@@ -110,15 +110,25 @@ def align_approaches(har: HarView, t0: float, t1: float) -> HarView:
     )
 
 
-def _obs_from_analysis(analysis, cfg: FilterConfig, *, label_only: bool) -> tuple[list[Obs], list[Obs]]:
+def _obs_from_analysis(
+    analysis,
+    cfg: FilterConfig,
+    *,
+    label_only: bool,
+    frame_offset: int = 0,
+) -> tuple[list[Obs], list[Obs], bool]:
     from handobj.geometry.body_zones import classify_wrist_zone
     import numpy as np
 
     slot = 1.0 / max(float(analysis.clip.export_fps), 1e-6)
+    # Cadena de ocultación: causalidad = orden JPEG (N frames/s), no clip_time.
+    frame_sequence_time = bool(cfg.concealment_chain)
     left: list[Obs] = []
     right: list[Obs] = []
-    for af in analysis.frames:
-        t = float(af.frame.ts_ms) / 1000.0
+    for i, af in enumerate(analysis.frames):
+        fi = frame_offset + i
+        clip_t = float(af.frame.ts_ms) / 1000.0
+        t = fi * slot if frame_sequence_time else clip_t
         for side, bucket in (("left", left), ("right", right)):
             fused = getattr(af, side, None)
             label = (fused.label if fused is not None else None) or "unknown"
@@ -173,9 +183,10 @@ def _obs_from_analysis(analysis, cfg: FilterConfig, *, label_only: bool) -> tupl
                     on_body=on_body,
                     body_geom=body_geom,
                     wrist_visible=wrist_visible,
+                    frame_i=fi,
                 )
             )
-    return left, right
+    return left, right, frame_sequence_time
 
 
 def _analyze(clip, cfg_yaml: dict):
@@ -316,7 +327,9 @@ def run_chunk(
     except Exception as exc:
         return _fail(chunk_dir.name, "hoi_failed", str(exc), exit_code=20, json_detail=detail)
 
-    left, right = _obs_from_analysis(alarm_analysis, cfg, label_only=label_only)
+    left, right, frame_sequence_time = _obs_from_analysis(
+        alarm_analysis, cfg, label_only=label_only
+    )
     if not left:
         return _fail(
             chunk_dir.name,
@@ -364,7 +377,12 @@ def run_chunk(
                 t_hoi_next = time.perf_counter()
                 next_analysis = _analyze(next_clip, hoi_cfg)
                 next_hoi_analyze_s = time.perf_counter() - t_hoi_next
-                nl, nr = _obs_from_analysis(next_analysis, cfg, label_only=label_only)
+                nl, nr, _pb = _obs_from_analysis(
+                    next_analysis,
+                    cfg,
+                    label_only=label_only,
+                    frame_offset=len(left),
+                )
                 next_left = [o for o in nl if o.t > t1 - margin and o.t < cap]
                 next_right = [o for o in nr if o.t > t1 - margin and o.t < cap]
         except Exception:
@@ -403,6 +421,7 @@ def run_chunk(
         "duration_s": round(t1 - t0, 3),
         "frames": len(left),
         "min_duration_required_s": round(cfg.min_chunk_duration_s, 3),
+        "timeline": "frame_sequence" if frame_sequence_time else "clip_time",
         **window_meta,
     }
     src_marker = read_materialized_source_marker(session_dir / logical_chunk)
@@ -464,6 +483,7 @@ def run_chunk(
         chunk_id=logical_chunk,
         har_v3_raw=har_raw,
         filter_summary=trace_summary,
+        filter_uses_playback_time=frame_sequence_time,
     )
     result["frame_trace"] = frame_trace
     if frame_trace_enabled():

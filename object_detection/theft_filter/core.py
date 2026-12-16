@@ -22,6 +22,8 @@ class Obs:
     on_body: bool = False
     body_geom: bool = False
     wrist_visible: bool = False
+    # Índice JPEG en orden de carpeta (0..N-1); la cadena de ocultación sigue esto, no clip_time.
+    frame_i: int = 0
 
 
 def observation_window_bounds(
@@ -29,11 +31,10 @@ def observation_window_bounds(
     *,
     export_fps: float,
 ) -> tuple[float, float, dict[str, float | str]]:
-    """Ventana temporal del chunk para decide() y la puerta min_chunk_duration_s.
+    """Ventana del chunk para decide() y min_chunk_duration_s.
 
-    Las observaciones van en orden de JPEG; ``clip_time_seconds`` no tiene por qué
-    crecer. No usar solo el primer y el último frame: si el reloj casi no avanza
-    (p. ej. solape con marcas repetidas), la duración mínima es (N-1)/export_fps.
+    Con cadena de ocultación, ``Obs.t`` es posición en la secuencia exportada
+    (frame_i / export_fps), no clip_time del vídeo. Duración ≈ N/export_fps.
     """
     if not left:
         return 0.0, 0.0, {"clock_span_s": 0.0, "frame_span_s": 0.0, "duration_source": "empty"}
@@ -143,7 +144,16 @@ def _despeckle(frames: list[Obs], cfg: FilterConfig) -> list[Obs]:
     if not frames:
         return []
     out = [
-        Obs(f.t, f.slot, f.y, f.e, f.on_body, f.body_geom, f.wrist_visible)
+        Obs(
+            f.t,
+            f.slot,
+            f.y,
+            f.e,
+            f.on_body,
+            f.body_geom,
+            f.wrist_visible,
+            f.frame_i,
+        )
         for f in frames
     ]
     evaluable = [i for i, f in enumerate(out) if f.y != "U"]
@@ -185,6 +195,7 @@ def _despeckle(frames: list[Obs], cfg: FilterConfig) -> list[Obs]:
                     out[i].on_body,
                     out[i].body_geom,
                     out[i].wrist_visible,
+                    out[i].frame_i,
                 )
     return out
 
@@ -308,13 +319,13 @@ def classify_hand_concealment_chain(
     alarm_end: float | None = None,
 ) -> HandResult:
     """
-    Cadena piloto (misma mano X):
+    Cadena piloto (misma mano X), en **orden de frame JPEG** (N frames/s exportados):
 
     1) ≥1 frame con objeto (HOI holding, score > 50 %).
-    2) ≥1 frame con muñeca al cuerpo (esqueleto; el bolsillo puede ser HOI «no evaluable»).
-    3) Después del cuerpo: mano claramente visible y sin objeto (HOI empty).
+    2) ≥1 frame posterior con muñeca al cuerpo (esqueleto).
+    3) Después, frame posterior: mano visible y sin objeto (HOI empty).
 
-    Si el primer vacío visible llega antes que el cuerpo (estantería), no es robo.
+    ``Obs.t`` es índice de secuencia × slot, no clip_time del manifest.
     """
     alarm_end = t1 if alarm_end is None else alarm_end
     cleaned = _despeckle(frames, cfg)
