@@ -38,6 +38,8 @@ def test_minimal_strips_segments_and_hoi_timing_blob() -> None:
     assert "phases" not in out["hands"]["left"]
     assert "hoi" not in out["timing"]
     assert "wrist_coverage" not in out["har_v3"]
+    assert "frame_trace" not in out
+    assert "lab_overlay" not in out
 
 
 def test_slim_lab_overlay_drops_kpts() -> None:

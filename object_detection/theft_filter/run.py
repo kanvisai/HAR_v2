@@ -7,6 +7,7 @@ import re
 import sys
 import time
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -267,9 +268,12 @@ def run_chunk(
     label_only: bool = False,
     lab_overlay: bool = False,
     json_detail: JsonDetail | None = None,
+    concealment_chain: bool | None = None,
 ) -> dict[str, Any]:
     """Evaluate one alarm chunk. HOI runs here; the verdict itself is pure."""
     cfg = cfg or filter_config_from_env()
+    if concealment_chain is not None:
+        cfg = replace(cfg, concealment_chain=concealment_chain)
     detail = json_detail if json_detail is not None else json_detail_from_env()
     chunk_dir = resolve_chunk_dir(chunk_dir)
     logical_chunk = logical_chunk_id_from_dirname(chunk_dir.name) or chunk_dir.name
@@ -293,10 +297,10 @@ def run_chunk(
         )
         load_session_s = time.perf_counter() - t0
     except Exception as exc:
-        return _fail(chunk_dir.name, "input_invalid", str(exc), exit_code=10, json_detail=detail)
+        return _fail(logical_chunk, "input_invalid", str(exc), exit_code=10, json_detail=detail)
     if not alarm_clip.frames:
         return _fail(
-            chunk_dir.name,
+            logical_chunk,
             "input_invalid",
             "no frames in chunk",
             exit_code=10,
@@ -309,7 +313,7 @@ def run_chunk(
     fps = float(alarm_clip.export_fps)
     if pose_assess.get("status") == "no_person":
         raw = result_no_person_in_chunk(
-            chunk_dir.name,
+            logical_chunk,
             pose_assess,
             export_fps=fps,
             load_session_s=load_session_s,
@@ -325,14 +329,14 @@ def run_chunk(
         alarm_analysis = _analyze(alarm_clip, hoi_cfg)
         hoi_analyze_s = time.perf_counter() - t0
     except Exception as exc:
-        return _fail(chunk_dir.name, "hoi_failed", str(exc), exit_code=20, json_detail=detail)
+        return _fail(logical_chunk, "hoi_failed", str(exc), exit_code=20, json_detail=detail)
 
     left, right, frame_sequence_time = _obs_from_analysis(
         alarm_analysis, cfg, label_only=label_only
     )
     if not left:
         return _fail(
-            chunk_dir.name,
+            logical_chunk,
             "input_invalid",
             "no observations",
             exit_code=10,
@@ -413,7 +417,7 @@ def run_chunk(
             status if status != "auto" else "not_ready"
         ),
         export_fps=fps,
-        chunk_id=chunk_dir.name,
+        chunk_id=logical_chunk,
         label_only=label_only,
     )
     decide_s = time.perf_counter() - t0_decide

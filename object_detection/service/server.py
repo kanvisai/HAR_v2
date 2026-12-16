@@ -215,12 +215,17 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
         lab_overlay: bool = False,
         json_detail: str = "minimal",
     ) -> pb.JsonReply:
+        from handobj.io.chunk_resolve import is_span_chunk_id
+        from theft_filter.config import filter_config_from_env
+
         download = [chunk_id]
         next_status = status
         include_next = False
-        from handobj.io.chunk_resolve import is_span_chunk_id
+        concealment = filter_config_from_env().concealment_chain
 
-        if is_span_chunk_id(chunk_id):
+        # Misma política que el visor MinIO: cadena de ocultación = un chunk/solape
+        # aislado; poses vía pose_frame_link_v1 en la carpeta materializada.
+        if concealment or is_span_chunk_id(chunk_id):
             next_id = ""
             next_status = "session_ended"
         elif status in {"auto", "ready"}:
@@ -264,7 +269,10 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                 from theft_filter.run import run_chunk
 
                 next_dir = (session_dir / next_id) if include_next and next_id else None
-                sys.stderr.write(f"RunTheftFilter HOI start chunk={chunk_id}\n")
+                sys.stderr.write(
+                    f"RunTheftFilter HOI start chunk={chunk_id} "
+                    f"concealment_chain={concealment}\n"
+                )
                 sys.stderr.flush()
                 with _GPU_LOCK:
                     result = run_chunk(
@@ -275,6 +283,7 @@ class HandInferenceServicer(pb_grpc.HandInferenceServicer):
                         label_only=label_only,
                         lab_overlay=lab_overlay,
                         json_detail=json_detail,  # type: ignore[arg-type]
+                        concealment_chain=concealment,
                     )
         except ChunkNotFound as exc:
             return _input_invalid(chunk_id, str(exc), kind="filter")

@@ -133,6 +133,9 @@ def apply_json_detail(body: dict[str, Any], detail: JsonDetail) -> dict[str, Any
         out["frame_trace"] = slim_frame_trace(ft, detail=detail)
     if detail == "minimal":
         out.pop("parameters", None)
+        out.pop("frame_trace", None)
+        out.pop("frame_trace_log", None)
+        out.pop("lab_overlay", None)
         if out.get("verdict") not in ("indeterminate",):
             out.pop("limitations", None)
         pq = out.get("pose_quality")
