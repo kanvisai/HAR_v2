@@ -258,7 +258,10 @@ def classify_hand_concealment_chain(
     alarm_end: float | None = None,
 ) -> HandResult:
     """
-    Misma mano: (1) holding ≥ umbral 1 frame, (2) body_geom, (3) empty ≥ umbral tras el cuerpo.
+    Misma mano: objeto, luego el cuerpo mientras aún lo lleva, y después vacía.
+
+    Si la mano se vacía antes de acercarse al cuerpo (dejar algo en una
+    estantería), un bolsillo posterior no cuenta.
     """
     alarm_end = t1 if alarm_end is None else alarm_end
     cleaned = _despeckle(frames, cfg)
@@ -286,7 +289,22 @@ def classify_hand_concealment_chain(
     base.c_hold = c_hold
     base.phases = ["holding"]
 
-    body_frames = [f for f in cleaned if f.body_geom and f.t + 1e-6 >= first_hold_t]
+    empties_after_hold = [
+        f
+        for f in cleaned
+        if f.y == "E" and f.e >= score_min and f.t + 1e-6 >= first_hold_t
+    ]
+    first_release_t = (
+        min(f.t for f in empties_after_hold) if empties_after_hold else None
+    )
+    # El acercamiento vale si ocurre con el objeto todavía en la mano.
+    body_frames = [
+        f
+        for f in cleaned
+        if f.body_geom
+        and f.t + 1e-6 >= first_hold_t
+        and (first_release_t is None or f.t < first_release_t - 1e-6)
+    ]
     if not body_frames:
         base.outcome = "OPEN_AFTER_HOLD"
         base.reason = "no_body_approach_same_hand"
@@ -299,15 +317,12 @@ def classify_hand_concealment_chain(
 
     after_body = [f for f in cleaned if f.t + 1e-6 >= t_body]
     holds_after = [f for f in after_body if f.y == "H" and f.e >= score_min]
-    empties_after = [f for f in after_body if f.y == "E" and f.e >= score_min]
+    empties_after = [f for f in empties_after_hold if f.t + 1e-6 >= t_body]
 
     if empties_after:
+        # El objeto puede seguir viéndose al entrar al bolsillo.
+        # El vacío tiene que ser posterior a ese acercamiento.
         first_empty = min(empties_after, key=lambda f: f.t)
-        if any(h.t < first_empty.t - 1e-6 for h in holds_after):
-            base.outcome = "STILL_HOLDING"
-            base.reason = "still_holding_after_body"
-            base.confidence = c_hold
-            return base
         c_empty = max(f.e for f in empties_after)
         base.outcome = "TRANSITION"
         base.reason = "holding_body_then_empty_same_hand"

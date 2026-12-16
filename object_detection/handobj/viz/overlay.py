@@ -73,7 +73,9 @@ def draw_analyzed_frame(
         else:
             lab = fused.label
         color = COLORS.get(lab, (200, 200, 200))
-        if opts.hand_roi and roi is not None:
+        # El recuadro naranja "R: unknown" tapa el cuerpo y no aporta.
+        # Basta el rectángulo azul de la mano y la caja del objeto si lo hay.
+        if opts.hand_roi and roi is not None and lab != "unknown":
             x0, y0, x1, y1 = roi
             cv2.rectangle(out, (x0, y0), (x1, y1), color, 2, cv2.LINE_AA)
             if opts.on_video_text:

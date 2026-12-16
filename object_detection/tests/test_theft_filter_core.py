@@ -256,6 +256,71 @@ def test_fast_grab_one_holding_frame_at_sixty_pct():
     assert result["reason"] == "holding_body_then_empty_same_hand"
 
 
+def test_holding_while_entering_pocket_then_empty_is_theft():
+    """Objeto visible al entrar al bolsillo y la misma mano vacía después."""
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    fps = 6.0
+    slot = 1.0 / fps
+    # 17-20 H, 21-22 perdido, 23-24 H y ya en el cuerpo, 25-30 cuerpo,
+    # 31-32 no evaluable, 33+ vacía.
+    spec = (
+        [("H", False, 0.79)] * 4
+        + [("U", False, 0.0)] * 2
+        + [("H", True, 0.71)] * 2
+        + [("U", True, 0.0)] * 6
+        + [("U", False, 0.0)] * 2
+        + [("E", False, 0.80)] * 4
+    )
+    obs = [
+        Obs(i * slot, slot, y, e, y == "E", body_geom=bg)
+        for i, (y, bg, e) in enumerate(spec)
+    ]
+    result = decide(
+        left=_frames("U" * len(spec), fps),
+        right=obs,
+        t0=0.0,
+        t1=len(spec) / fps,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+        chunk_id="chunk_pocket_overlap",
+    )
+    assert result["verdict"] == "tentative_theft", result
+    assert result["hands"]["right"]["outcome"] == "TRANSITION"
+    assert result["reason"] == "holding_body_then_empty_same_hand"
+
+
+def test_shelf_drop_then_pocket_is_not_theft():
+    """Suelta el objeto antes de acercarse al cuerpo; el bolsillo posterior no cuenta."""
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    fps = 6.0
+    slot = 1.0 / fps
+    spec = (
+        [("H", False, 0.80)] * 4
+        + [("E", False, 0.85)] * 4
+        + [("U", True, 0.0)] * 4
+        + [("E", True, 0.85)] * 4
+    )
+    obs = [
+        Obs(i * slot, slot, y, e, y == "E", body_geom=bg)
+        for i, (y, bg, e) in enumerate(spec)
+    ]
+    result = decide(
+        left=_frames("E" * len(spec), fps, e=0.9),
+        right=obs,
+        t0=0.0,
+        t1=len(spec) / fps,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="not_needed",
+        export_fps=fps,
+        chunk_id="chunk_shelf",
+    )
+    assert result["verdict"] != "tentative_theft", result
+    assert result["hands"]["right"]["reason"] == "no_body_approach_same_hand"
+
+
 def test_concealment_chain_without_body_is_not_theft():
     cfg = FilterConfig(single_frame_hold_min_score=0.5)
     fps = 6.0
