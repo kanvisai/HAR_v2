@@ -36,6 +36,7 @@ def _frames(
                 on_body and y == "E",
                 body_geom=bg,
                 wrist_visible=(y == "E"),
+                frame_i=i,
             )
         )
     return out
@@ -242,7 +243,16 @@ def test_fast_grab_one_holding_frame_at_sixty_pct():
         elif ch == "B":
             e, bg, ch_y = 0.0, True, "U"
             obs.append(
-                Obs(i * slot, slot, ch_y, e, False, body_geom=bg, wrist_visible=True)
+                Obs(
+                    i * slot,
+                    slot,
+                    ch_y,
+                    e,
+                    False,
+                    body_geom=bg,
+                    wrist_visible=True,
+                    frame_i=i,
+                )
             )
             continue
         else:
@@ -257,6 +267,7 @@ def test_fast_grab_one_holding_frame_at_sixty_pct():
                 ch == "E",
                 body_geom=bg,
                 wrist_visible=(y == "E"),
+                frame_i=i,
             )
         )
     result = decide(
@@ -299,6 +310,7 @@ def test_holding_while_entering_pocket_then_empty_is_theft():
             y == "E",
             body_geom=bg,
             wrist_visible=(y == "E"),
+            frame_i=i,
         )
         for i, (y, bg, e) in enumerate(spec)
     ]
@@ -316,6 +328,35 @@ def test_holding_while_entering_pocket_then_empty_is_theft():
     assert result["verdict"] == "tentative_theft", result
     assert result["hands"]["right"]["outcome"] == "TRANSITION"
     assert result["reason"] == "holding_body_then_empty_same_hand"
+
+
+def test_hold_then_pocket_on_last_frame_only_is_not_theft():
+    """Objeto en un frame y bolsillo en el último: sin frame vacío posterior → no robo."""
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    fps = 3.0
+    slot = 1.0 / fps
+    n = 7
+    obs = [
+        Obs(0, slot, "H", 0.75, False, False, True, 0),
+        *[
+            Obs(i * slot, slot, "U", 0.0, False, False, True, i)
+            for i in range(1, n - 1)
+        ],
+        Obs((n - 1) * slot, slot, "U", 0.0, False, True, True, n - 1),
+    ]
+    result = decide(
+        left=[Obs(i * slot, slot, "U", 0.0, False, frame_i=i) for i in range(n)],
+        right=obs,
+        t0=0.0,
+        t1=n * slot,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="not_needed",
+        export_fps=fps,
+        chunk_id="chunk_tail_pocket",
+    )
+    assert result["verdict"] != "tentative_theft", result
+    assert result["hands"]["right"]["reason"] == "chunk_ended_at_body_no_visible_empty"
 
 
 def test_concealment_uses_folder_order_when_clip_time_wraps():
@@ -339,6 +380,7 @@ def test_concealment_uses_folder_order_when_clip_time_wraps():
             False,
             body_geom=bg,
             wrist_visible=(y == "E"),
+            frame_i=i,
         )
         for i, (y, bg, e) in enumerate(spec)
     ]
@@ -356,7 +398,16 @@ def test_concealment_uses_folder_order_when_clip_time_wraps():
     )
     assert bad["verdict"] != "tentative_theft", bad
     fixed = [
-        Obs(i * slot, slot, o.y, o.e, o.on_body, o.body_geom, o.wrist_visible)
+        Obs(
+            i * slot,
+            slot,
+            o.y,
+            o.e,
+            o.on_body,
+            o.body_geom,
+            o.wrist_visible,
+            i,
+        )
         for i, o in enumerate(obs)
     ]
     t1 = (len(fixed) - 1) * slot + slot
@@ -377,19 +428,21 @@ def test_concealment_uses_folder_order_when_clip_time_wraps():
 
 def test_not_evaluable_pocket_between_hold_and_empty_is_theft():
     """Como en el visor: objeto, luego bolsillo con HOI no evaluable, luego vacía."""
-    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    cfg = FilterConfig(single_frame_hold_min_score=0.5, min_chunk_duration_s=0.5)
     slot = 1.0 / 3.0
     obs = [
-        Obs(7.83, slot, "H", 0.71, False, False, False),
-        Obs(8.50, slot, "U", 0.0, False, True, True),
-        Obs(10.67, slot, "U", 0.0, False, True, True),
-        Obs(11.33, slot, "E", 0.50, False, False, True),
+        Obs(0, slot, "H", 0.71, False, False, True, 0),
+        Obs(1 * slot, slot, "U", 0.0, False, True, True, 1),
+        Obs(2 * slot, slot, "U", 0.0, False, True, True, 2),
+        Obs(3 * slot, slot, "E", 0.50, False, False, True, 3),
     ]
     result = decide(
-        left=[Obs(f.t, slot, "U", 0.0, False) for f in obs],
+        left=[
+            Obs(f.t, slot, "U", 0.0, False, frame_i=f.frame_i) for f in obs
+        ],
         right=obs,
-        t0=4.0,
-        t1=12.0,
+        t0=0.0,
+        t1=4 * slot,
         har=_har_approach(),
         cfg=cfg,
         next_status="session_ended",
@@ -404,20 +457,20 @@ def test_not_evaluable_pocket_between_hold_and_empty_is_theft():
 
 def test_object_lost_then_seen_again_then_pocket_is_theft():
     """Un vacío breve antes del último objeto no anula el bolsillo posterior."""
-    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    cfg = FilterConfig(single_frame_hold_min_score=0.5, min_chunk_duration_s=0.5)
     slot = 1.0 / 3.0
     obs = [
-        Obs(7.00, slot, "H", 0.79, False, False, False),
-        Obs(7.40, slot, "E", 0.60, False, False, True),
-        Obs(7.83, slot, "H", 0.71, False, False, False),
-        Obs(8.50, slot, "U", 0.0, False, True, True),
-        Obs(11.33, slot, "E", 0.55, False, False, True),
+        Obs(0, slot, "H", 0.79, False, False, True, 0),
+        Obs(slot, slot, "E", 0.60, False, False, True, 1),
+        Obs(2 * slot, slot, "H", 0.71, False, False, True, 2),
+        Obs(3 * slot, slot, "U", 0.0, False, True, True, 3),
+        Obs(4 * slot, slot, "E", 0.55, False, False, True, 4),
     ]
     result = decide(
-        left=[Obs(f.t, slot, "U", 0.0, False) for f in obs],
+        left=[Obs(f.t, slot, "U", 0.0, False, frame_i=f.frame_i) for f in obs],
         right=obs,
-        t0=4.0,
-        t1=12.0,
+        t0=0.0,
+        t1=5 * slot,
         har=_har_approach(),
         cfg=cfg,
         next_status="session_ended",
@@ -448,6 +501,7 @@ def test_shelf_drop_then_pocket_is_not_theft():
             y == "E",
             body_geom=bg,
             wrist_visible=(y == "E"),
+            frame_i=i,
         )
         for i, (y, bg, e) in enumerate(spec)
     ]

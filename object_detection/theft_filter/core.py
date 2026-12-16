@@ -323,9 +323,11 @@ def classify_hand_concealment_chain(
 
     1) ≥1 frame con objeto (HOI holding, score > 50 %).
     2) ≥1 frame posterior con muñeca al cuerpo (esqueleto).
-    3) Después, frame posterior: mano visible y sin objeto (HOI empty).
+    3) Al menos un frame **posterior** al de cuerpo (`frame_i` mayor): mano
+       visible y sin objeto (HOI empty). Mismo frame bolsillo + vacío no vale.
+       Si el chunk acaba en el bolsillo sin ese frame extra, no es robo.
 
-    ``Obs.t`` es índice de secuencia × slot, no clip_time del manifest.
+    ``Obs.frame_i`` / ``Obs.t`` siguen el orden JPEG exportado (N/s).
     """
     alarm_end = t1 if alarm_end is None else alarm_end
     cleaned = _despeckle(frames, cfg)
@@ -347,7 +349,7 @@ def classify_hand_concealment_chain(
         return base
 
     first_hold_t = min(f.t for f in hold_frames)
-    last_hold_t = max(f.t for f in hold_frames)
+    last_hold_i = max(f.frame_i for f in hold_frames)
     c_hold = max(f.e for f in hold_frames)
     base.hold_start = first_hold_t
     base.hold_end = max(f.t + f.slot for f in hold_frames)
@@ -355,25 +357,27 @@ def classify_hand_concealment_chain(
     base.phases = ["holding"]
 
     vis_empties_after_hold = [
-        f for f in _visible_empty_frames(cleaned, cfg) if f.t > last_hold_t + cfg.time_eps_s
+        f for f in _visible_empty_frames(cleaned, cfg) if f.frame_i > last_hold_i
     ]
     bodies_after_hold = [
-        f for f in cleaned if f.body_geom and f.t + cfg.time_eps_s >= last_hold_t
+        f for f in cleaned if f.body_geom and f.frame_i >= last_hold_i
     ]
-    first_vis_empty_t = (
-        min(f.t for f in vis_empties_after_hold) if vis_empties_after_hold else None
+    first_vis_empty_i = (
+        min(f.frame_i for f in vis_empties_after_hold) if vis_empties_after_hold else None
     )
-    first_body_t = min(f.t for f in bodies_after_hold) if bodies_after_hold else None
+    first_body_i = min(f.frame_i for f in bodies_after_hold) if bodies_after_hold else None
 
     if (
-        first_vis_empty_t is not None
-        and first_body_t is not None
-        and first_vis_empty_t < first_body_t - cfg.time_eps_s
+        first_vis_empty_i is not None
+        and first_body_i is not None
+        and first_vis_empty_i < first_body_i
     ):
         base.outcome = "OPEN_AFTER_HOLD"
         base.reason = "empty_before_body_same_hand"
         base.confidence = cfg.wrists_not_visible_confidence
-        base.release_t = first_vis_empty_t
+        base.release_t = min(
+            f.t for f in vis_empties_after_hold if f.frame_i == first_vis_empty_i
+        )
         return base
 
     if not bodies_after_hold:
@@ -383,11 +387,14 @@ def classify_hand_concealment_chain(
         base.release_t = base.hold_end
         return base
 
-    t_body = first_body_t if first_body_t is not None else min(f.t for f in bodies_after_hold)
+    body_i = first_body_i if first_body_i is not None else min(
+        f.frame_i for f in bodies_after_hold
+    )
+    t_body = min(f.t for f in bodies_after_hold if f.frame_i == body_i)
     base.phases.append("body")
 
     releases_after_body = [
-        f for f in vis_empties_after_hold if f.t > t_body + cfg.time_eps_s
+        f for f in vis_empties_after_hold if f.frame_i > body_i
     ]
     if releases_after_body:
         first_empty = min(releases_after_body, key=lambda f: f.t)
@@ -410,12 +417,20 @@ def classify_hand_concealment_chain(
     holds_after_body = [
         f
         for f in cleaned
-        if f.y == "H" and f.e >= hold_min and f.t > t_body + cfg.time_eps_s
+        if f.y == "H" and f.e >= hold_min and f.frame_i > body_i
     ]
     if holds_after_body:
         base.outcome = "STILL_HOLDING"
         base.reason = "still_holding"
         base.confidence = c_hold
+        return base
+
+    last_i = max(f.frame_i for f in cleaned)
+    if not releases_after_body and body_i >= last_i:
+        base.outcome = "OPEN_AFTER_HOLD"
+        base.reason = "chunk_ended_at_body_no_visible_empty"
+        base.confidence = cfg.wrists_not_visible_confidence
+        base.release_t = t_body
         return base
 
     base.outcome = "OPEN_AFTER_HOLD"
