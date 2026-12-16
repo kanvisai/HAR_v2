@@ -25,6 +25,7 @@ from hybrid_chunk_loader import (  # noqa: E402
 from kanvis_sync import _inference_imgsz  # noqa: E402
 from handobj.io.chunk_resolve import (  # noqa: E402
     discover_chunk_paths,
+    is_span_chunk_id,
     logical_chunk_id_from_dirname,
     read_materialized_source_marker,
 )
@@ -525,28 +526,28 @@ def load_session(
             link_size = link_jpeg_size(link_row_early)
             if link_size is not None:
                 w, h = link_size
-            manifest_si = int(
-                entry.get(
-                    "source_index",
-                    entry.get("poses_full_row_index", entry.get("order", 0)),
+            # Solape: el poses_full.npy de ESA carpeta empieza en el primer JPEG
+            # (la persona que se va). source_index y el link van de 4 en 4 sobre
+            # el mismo array (frame_022 → fila 88) y a mitad del clip ya es la
+            # vuelta. La fila que sigue al JPEG es su puesto en la carpeta.
+            if is_span_chunk_id(logical_cid):
+                folder_i = int(entry.get("folder_index", 0))
+                pi = int(np.clip(folder_i, 0, len(poses) - 1))
+                manifest_si = pi
+                row_note = "overlap poses_full[jpeg]"
+            else:
+                pi, manifest_si, row_note = choose_manifest_pose_index(
+                    entry,
+                    poses,
+                    allow_order_fallback=pose_order_fallback_if_si_empty,
                 )
-            )
-            manifest_si = int(np.clip(manifest_si, 0, len(poses) - 1))
-            # El npy del solape es más largo que la carpeta: frame_022.jpg de un
-            # export real usa source_index 88, no la fila 22. Esa fila sí cae en
-            # el mismo clip_time que el JPEG.
-            pi, manifest_si, row_note = choose_manifest_pose_index(
-                entry,
-                poses,
-                allow_order_fallback=pose_order_fallback_if_si_empty,
-            )
-            link_row = link_by_file.get(str(fname))
-            link_i = link_pose_row_index(link_row)
-            if link_i is not None and 0 <= link_i < len(poses):
-                pi = link_i
-                row_note = f"pose_frame_link row={link_i}"
-                if link_rule:
-                    row_note = f"{row_note} {link_rule}"
+                link_row = link_by_file.get(str(fname))
+                link_i = link_pose_row_index(link_row)
+                if link_i is not None and 0 <= link_i < len(poses):
+                    pi = link_i
+                    row_note = f"pose_frame_link row={link_i}"
+                    if link_rule:
+                        row_note = f"{row_note} {link_rule}"
             vi = jpeg_video_frame_index(chunk_meta, entry, video_fps=video_fps)
             pose_gi = pose_global_sequence_id(chunk_meta, manifest_si)
             conf_row = (

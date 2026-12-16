@@ -78,6 +78,82 @@ def test_folder_filename_wins_over_manifest_order(tmp_path):
         "frame_000.jpg",
         "frame_044.jpg",
     ]
-    # El JPEG va por nombre de archivo; la pose, por source_index de ese archivo.
-    assert clip.frames[0].pose_index == 44
-    assert clip.frames[1].pose_index == 0
+    # En el solape la pose es la fila de ese JPEG en el poses_full de la carpeta.
+    assert clip.frames[0].pose_index == 0
+    assert clip.frames[1].pose_index == 1
+
+
+def test_overlap_pose_starts_at_the_npy_not_source_index(tmp_path):
+    """source_index 0,4,8… y el link no adelantan el esqueleto a la vuelta."""
+    chunk = tmp_path / "chunk_001_002"
+    frames = chunk / "frames"
+    frames.mkdir(parents=True)
+    for i in range(3):
+        cv2.imwrite(
+            str(frames / f"frame_{i:03d}.jpg"),
+            np.zeros((8, 8, 3), dtype=np.uint8),
+        )
+    poses = np.zeros((97, 8, 2), dtype=np.float32)
+    poses[:, :, 0] = np.arange(97, dtype=np.float32)[:, None]
+    np.save(chunk / "poses_full.npy", poses)
+    (chunk / "frames_meta.json").write_text(
+        json.dumps(
+            {
+                "export_fps": 3,
+                "frames": [
+                    {
+                        "file": f"frame_{i:03d}.jpg",
+                        "order": i,
+                        "source_index": i * 4,
+                        "clip_time_seconds": 4.0 + i / 3.0,
+                    }
+                    for i in range(3)
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (chunk / "pose_frame_link_v1.json").write_text(
+        json.dumps(
+            {
+                "projection_rule_id": "video_normalized_v1",
+                "frames": [
+                    {
+                        "file": f"frame_{i:03d}.jpg",
+                        "poses_full_row_index": 48 + i * 4,
+                        "pose_usable": True,
+                    }
+                    for i in range(3)
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    clip = load_session(tmp_path, only_chunk="chunk_001_002", video_sample_fps=None)
+    assert [fr.pose_index for fr in clip.frames] == [0, 1, 2]
+
+
+def test_normal_chunk_still_uses_source_index(tmp_path):
+    chunk = tmp_path / "chunk_001"
+    frames = chunk / "frames"
+    frames.mkdir(parents=True)
+    cv2.imwrite(str(frames / "frame_000.jpg"), np.zeros((8, 8, 3), dtype=np.uint8))
+    np.save(chunk / "poses_full.npy", np.zeros((45, 8, 2), dtype=np.float32))
+    (chunk / "frames_meta.json").write_text(
+        json.dumps(
+            {
+                "export_fps": 6,
+                "frames": [
+                    {
+                        "file": "frame_000.jpg",
+                        "order": 0,
+                        "source_index": 8,
+                        "clip_time_seconds": 1.0,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    clip = load_session(tmp_path, only_chunk="chunk_001", video_sample_fps=None)
+    assert clip.frames[0].pose_index == 8
