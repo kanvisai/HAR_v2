@@ -49,9 +49,11 @@ class FilterConfig:
     at_body_fraction_high: float = 0.80
     at_body_fraction_low: float = 0.20
 
-    # Piloto: objeto (≥single_frame_hold_min) → cuerpo (body_geom) → vacío visible (mismo score).
+    # Piloto: objeto ≥50 % → cuerpo (geom) → vacío visible sin objeto.
     concealment_chain: bool = True
     approach_causal_link_when_chain: bool = False
+    # Paso 3: HOI empty con muñeca visible.
+    concealment_visible_empty_min: float = 0.45
 
     limitations_always: tuple[str, ...] = field(
         default_factory=lambda: (

@@ -35,6 +35,7 @@ def _frames(
                 0.0 if y == "U" else e,
                 on_body and y == "E",
                 body_geom=bg,
+                wrist_visible=(y == "E"),
             )
         )
     return out
@@ -240,12 +241,24 @@ def test_fast_grab_one_holding_frame_at_sixty_pct():
             e, bg = 0.88, False
         elif ch == "B":
             e, bg, ch_y = 0.0, True, "U"
-            obs.append(Obs(i * slot, slot, ch_y, e, False, body_geom=bg))
+            obs.append(
+                Obs(i * slot, slot, ch_y, e, False, body_geom=bg, wrist_visible=True)
+            )
             continue
         else:
             e, bg = 0.0, False
         y = {"H": "H", "E": "E", "U": "U"}[ch]
-        obs.append(Obs(i * slot, slot, y, e, ch == "E", body_geom=bg))
+        obs.append(
+            Obs(
+                i * slot,
+                slot,
+                y,
+                e,
+                ch == "E",
+                body_geom=bg,
+                wrist_visible=(y == "E"),
+            )
+        )
     result = decide(
         left=_frames("U" * len(labels), fps),
         right=obs,
@@ -278,7 +291,15 @@ def test_holding_while_entering_pocket_then_empty_is_theft():
         + [("E", False, 0.80)] * 4
     )
     obs = [
-        Obs(i * slot, slot, y, e, y == "E", body_geom=bg)
+        Obs(
+            i * slot,
+            slot,
+            y,
+            e,
+            y == "E",
+            body_geom=bg,
+            wrist_visible=(y == "E"),
+        )
         for i, (y, bg, e) in enumerate(spec)
     ]
     result = decide(
@@ -302,10 +323,10 @@ def test_not_evaluable_pocket_between_hold_and_empty_is_theft():
     cfg = FilterConfig(single_frame_hold_min_score=0.5)
     slot = 1.0 / 3.0
     obs = [
-        Obs(7.83, slot, "H", 0.71, False, body_geom=False),
-        Obs(8.50, slot, "U", 0.0, False, body_geom=True),
-        Obs(10.67, slot, "U", 0.0, False, body_geom=True),
-        Obs(11.33, slot, "E", 0.50, False, body_geom=False),
+        Obs(7.83, slot, "H", 0.71, False, False, False),
+        Obs(8.50, slot, "U", 0.0, False, True, True),
+        Obs(10.67, slot, "U", 0.0, False, True, True),
+        Obs(11.33, slot, "E", 0.50, False, False, True),
     ]
     result = decide(
         left=[Obs(f.t, slot, "U", 0.0, False) for f in obs],
@@ -329,11 +350,11 @@ def test_object_lost_then_seen_again_then_pocket_is_theft():
     cfg = FilterConfig(single_frame_hold_min_score=0.5)
     slot = 1.0 / 3.0
     obs = [
-        Obs(7.00, slot, "H", 0.79, False, body_geom=False),
-        Obs(7.40, slot, "E", 0.60, False, body_geom=False),
-        Obs(7.83, slot, "H", 0.71, False, body_geom=False),
-        Obs(8.50, slot, "U", 0.0, False, body_geom=True),
-        Obs(11.33, slot, "E", 0.55, False, body_geom=False),
+        Obs(7.00, slot, "H", 0.79, False, False, False),
+        Obs(7.40, slot, "E", 0.60, False, False, True),
+        Obs(7.83, slot, "H", 0.71, False, False, False),
+        Obs(8.50, slot, "U", 0.0, False, True, True),
+        Obs(11.33, slot, "E", 0.55, False, False, True),
     ]
     result = decide(
         left=[Obs(f.t, slot, "U", 0.0, False) for f in obs],
@@ -362,7 +383,15 @@ def test_shelf_drop_then_pocket_is_not_theft():
         + [("E", True, 0.85)] * 4
     )
     obs = [
-        Obs(i * slot, slot, y, e, y == "E", body_geom=bg)
+        Obs(
+            i * slot,
+            slot,
+            y,
+            e,
+            y == "E",
+            body_geom=bg,
+            wrist_visible=(y == "E"),
+        )
         for i, (y, bg, e) in enumerate(spec)
     ]
     result = decide(
@@ -377,7 +406,7 @@ def test_shelf_drop_then_pocket_is_not_theft():
         chunk_id="chunk_shelf",
     )
     assert result["verdict"] != "tentative_theft", result
-    assert result["hands"]["right"]["reason"] == "no_body_approach_same_hand"
+    assert result["hands"]["right"]["reason"] == "empty_before_body_same_hand"
 
 
 def test_concealment_chain_without_body_is_not_theft():
@@ -442,7 +471,15 @@ def test_alarm_window_uses_frame_span_when_clip_time_wraps():
         ("E", False, 0.55),
     ]
     obs = [
-        Obs(times[i], slot, y, e, False, body_geom=bg)
+        Obs(
+            times[i],
+            slot,
+            y,
+            e,
+            False,
+            body_geom=bg,
+            wrist_visible=(y == "E"),
+        )
         for i, (y, bg, e) in enumerate(spec)
     ]
     result = decide(

@@ -126,12 +126,25 @@ def _obs_from_analysis(analysis, cfg: FilterConfig, *, label_only: bool) -> tupl
             kpts = af.frame.kpts
             on_body = False
             vis = None
+            wrist_visible = False
+            idx = 4 if side == "left" else 5
             if kpts is not None:
                 zone = classify_wrist_zone(kpts, side)
                 on_body = zone not in ("free", "unknown")
-                idx = 4 if side == "left" else 5
                 if np.isfinite(kpts[idx, 2]):
                     vis = float(kpts[idx, 2])
+                from handobj.geometry.body_contact import (
+                    WRIST_CONF_MIN,
+                    wrist_body_contact_strict,
+                    wrist_confidence,
+                )
+
+                wconf = wrist_confidence(kpts, side)
+                wrist_visible = (
+                    wconf is not None
+                    and wconf >= WRIST_CONF_MIN
+                    and np.isfinite(kpts[idx, :2]).all()
+                )
             body_geom = False
             if kpts is not None and cfg.concealment_chain:
                 from handobj.geometry.body_contact import wrist_body_contact_strict
@@ -152,7 +165,15 @@ def _obs_from_analysis(analysis, cfg: FilterConfig, *, label_only: bool) -> tupl
             else:
                 y, ev = "U", 0.0
             bucket.append(
-                Obs(t=t, slot=slot, y=y, e=ev, on_body=on_body, body_geom=body_geom)
+                Obs(
+                    t=t,
+                    slot=slot,
+                    y=y,
+                    e=ev,
+                    on_body=on_body,
+                    body_geom=body_geom,
+                    wrist_visible=wrist_visible,
+                )
             )
     return left, right
 

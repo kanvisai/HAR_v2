@@ -21,6 +21,7 @@ class Obs:
     e: float = 0.0
     on_body: bool = False
     body_geom: bool = False
+    wrist_visible: bool = False
 
 
 def observation_window_bounds(
@@ -141,7 +142,10 @@ def gate_label(
 def _despeckle(frames: list[Obs], cfg: FilterConfig) -> list[Obs]:
     if not frames:
         return []
-    out = [Obs(f.t, f.slot, f.y, f.e, f.on_body, f.body_geom) for f in frames]
+    out = [
+        Obs(f.t, f.slot, f.y, f.e, f.on_body, f.body_geom, f.wrist_visible)
+        for f in frames
+    ]
     evaluable = [i for i, f in enumerate(out) if f.y != "U"]
     if len(evaluable) < 3:
         return out
@@ -174,7 +178,13 @@ def _despeckle(frames: list[Obs], cfg: FilterConfig) -> list[Obs]:
                 continue
             for i in idxs:
                 out[i] = Obs(
-                    out[i].t, out[i].slot, "U", 0.0, out[i].on_body, out[i].body_geom
+                    out[i].t,
+                    out[i].slot,
+                    "U",
+                    0.0,
+                    out[i].on_body,
+                    out[i].body_geom,
+                    out[i].wrist_visible,
                 )
     return out
 
@@ -278,6 +288,16 @@ def _coverage(frames: list[Obs], t0: float, t1: float) -> tuple[float, float]:
     return ev_s / duration, gap
 
 
+def _visible_empty_frames(frames: list[Obs], cfg: FilterConfig) -> list[Obs]:
+    """Mano evaluable (muñeca ≥ umbral pose) y HOI sin objeto."""
+    lo = cfg.concealment_visible_empty_min
+    return [
+        f
+        for f in frames
+        if f.wrist_visible and f.y == "E" and f.e >= lo
+    ]
+
+
 def classify_hand_concealment_chain(
     hand: HandName,
     frames: list[Obs],
@@ -288,20 +308,19 @@ def classify_hand_concealment_chain(
     alarm_end: float | None = None,
 ) -> HandResult:
     """
-    Misma mano: última vez con objeto, luego el cuerpo, y después vacía.
+    Cadena piloto (misma mano X):
 
-    HOI-DETR aporta el objeto y el vacío. El cuerpo lo aporta el esqueleto
-    (bolsillo, abdomen o costado) si la confianza de esa muñeca llega al 50 %.
-    El frame de bolsillo suele ser «no evaluable»: HOI no ve el objeto dentro.
-    Ese frame igual cuenta como acercamiento. Un vacío anterior (el objeto se
-    pierde un momento) no anula el bolsillo de después. Si la mano se vacía
-    y solo entonces va al cuerpo, es dejarlo en otro sitio, no robo.
+    1) ≥1 frame con objeto (HOI holding, score > 50 %).
+    2) ≥1 frame con muñeca al cuerpo (esqueleto; el bolsillo puede ser HOI «no evaluable»).
+    3) Después del cuerpo: mano claramente visible y sin objeto (HOI empty).
+
+    Si el primer vacío visible llega antes que el cuerpo (estantería), no es robo.
     """
     alarm_end = t1 if alarm_end is None else alarm_end
     cleaned = _despeckle(frames, cfg)
     cov, gap = _coverage(cleaned, t0, t1)
-    score_min = cfg.single_frame_hold_min_score
-    hold_frames = [f for f in cleaned if f.y == "H" and f.e >= score_min]
+    hold_min = cfg.single_frame_hold_min_score
+    hold_frames = [f for f in cleaned if f.y == "H" and f.e >= hold_min]
     base = HandResult(
         hand=hand,
         outcome="UNRESOLVED",
@@ -317,71 +336,72 @@ def classify_hand_concealment_chain(
         return base
 
     first_hold_t = min(f.t for f in hold_frames)
+    last_hold_t = max(f.t for f in hold_frames)
     c_hold = max(f.e for f in hold_frames)
     base.hold_start = first_hold_t
     base.hold_end = max(f.t + f.slot for f in hold_frames)
     base.c_hold = c_hold
     base.phases = ["holding"]
 
-    last_hold_t = max(f.t for f in hold_frames)
-    empty_min = cfg.frame_min_evidence
-    empties = [f for f in cleaned if f.y == "E" and f.e >= empty_min]
-    # El vacío que cierra el robo es el primero después de la última vez
-    # que se vio el objeto. Uno anterior no cuenta como «ya lo soltó».
-    empties_before_last = [f for f in empties if f.t < last_hold_t - 1e-6]
-    empties_after_last_hold = [f for f in empties if f.t > last_hold_t + 1e-6]
-    release_t = (
-        min(f.t for f in empties_after_last_hold) if empties_after_last_hold else None
-    )
-    # El acercamiento vale en el episodio del último objeto: desde ese
-    # agarre (o el anterior si no hubo un vacío en medio) y antes del vacío.
-    # Un bolsillo de un agarre ya cerrado no se arrastra al siguiente.
-    episode_start = first_hold_t
-    if empties_before_last:
-        cut = max(f.t for f in empties_before_last)
-        episode_holds = [f for f in hold_frames if f.t > cut + 1e-6]
-        if episode_holds:
-            episode_start = min(f.t for f in episode_holds)
-    body_frames = [
-        f
-        for f in cleaned
-        if f.body_geom
-        and f.t + 1e-6 >= episode_start
-        and (release_t is None or f.t < release_t - 1e-6)
+    vis_empties_after_hold = [
+        f for f in _visible_empty_frames(cleaned, cfg) if f.t > last_hold_t + cfg.time_eps_s
     ]
-    if not body_frames:
+    bodies_after_hold = [
+        f for f in cleaned if f.body_geom and f.t + cfg.time_eps_s >= last_hold_t
+    ]
+    first_vis_empty_t = (
+        min(f.t for f in vis_empties_after_hold) if vis_empties_after_hold else None
+    )
+    first_body_t = min(f.t for f in bodies_after_hold) if bodies_after_hold else None
+
+    if (
+        first_vis_empty_t is not None
+        and first_body_t is not None
+        and first_vis_empty_t < first_body_t - cfg.time_eps_s
+    ):
+        base.outcome = "OPEN_AFTER_HOLD"
+        base.reason = "empty_before_body_same_hand"
+        base.confidence = cfg.wrists_not_visible_confidence
+        base.release_t = first_vis_empty_t
+        return base
+
+    if not bodies_after_hold:
         base.outcome = "OPEN_AFTER_HOLD"
         base.reason = "no_body_approach_same_hand"
         base.confidence = cfg.wrists_not_visible_confidence
         base.release_t = base.hold_end
         return base
 
-    t_body = min(f.t for f in body_frames)
+    t_body = first_body_t if first_body_t is not None else min(f.t for f in bodies_after_hold)
     base.phases.append("body")
 
-    after_body = [f for f in cleaned if f.t + 1e-6 >= t_body]
-    holds_after = [f for f in after_body if f.y == "H" and f.e >= score_min]
-    empties_after = [f for f in empties_after_last_hold if f.t + 1e-6 >= t_body]
-
-    if empties_after:
-        # El objeto puede seguir viéndose al entrar al bolsillo, y ese frame
-        # puede ser «no evaluable». El vacío tiene que ser posterior.
-        first_empty = min(empties_after, key=lambda f: f.t)
-        c_empty = max(f.e for f in empties_after)
+    releases_after_body = [
+        f for f in vis_empties_after_hold if f.t > t_body + cfg.time_eps_s
+    ]
+    if releases_after_body:
+        first_empty = min(releases_after_body, key=lambda f: f.t)
+        c_empty = max(f.e for f in releases_after_body)
         base.outcome = "TRANSITION"
         base.reason = "holding_body_then_empty_same_hand"
-        base.confidence = c_hold
+        base.confidence = max(c_hold, c_empty)
         base.c_empty = c_empty
         base.release_t = t_body
         base.empty_confirm_t = first_empty.t + first_empty.slot
         base.phases.append("empty")
-        on_body = sum(1 for f in empties_after if f.on_body) / len(empties_after)
+        on_body = sum(1 for f in releases_after_body if f.on_body) / len(
+            releases_after_body
+        )
         base.release_zone = _release_zone(on_body, cfg)
-        if first_empty.t >= alarm_end - 1e-6:
+        if first_empty.t >= alarm_end - cfg.time_eps_s:
             base.reason = "holding_body_then_empty_same_hand_next_chunk"
         return base
 
-    if holds_after:
+    holds_after_body = [
+        f
+        for f in cleaned
+        if f.y == "H" and f.e >= hold_min and f.t > t_body + cfg.time_eps_s
+    ]
+    if holds_after_body:
         base.outcome = "STILL_HOLDING"
         base.reason = "still_holding"
         base.confidence = c_hold
@@ -688,7 +708,7 @@ def decide(
     if lookahead:
         if next_status in ("not_ready", "auto"):
             thefts = [hands[h] for h in lookahead if hands[h].outcome == "TRANSITION"]
-            if thefts and max(h.confidence for h in thefts) > cfg.threshold:
+            if thefts and max(h.confidence for h in thefts) >= cfg.threshold - cfg.time_eps_s:
                 best = max(thefts, key=lambda h: h.confidence)
                 return _result(
                     chunk_id,
@@ -799,7 +819,7 @@ def decide(
 
     if transitions:
         best = max(transitions, key=lambda h: h.confidence)
-        if best.confidence > cfg.threshold:
+        if best.confidence >= cfg.threshold - cfg.time_eps_s:
             if (
                 not cfg.concealment_chain
                 and har.events
@@ -834,8 +854,11 @@ def decide(
             export_fps,
         )
 
+    block_outcomes = ("UNRESOLVED",)
+    if not cfg.concealment_chain:
+        block_outcomes = ("UNRESOLVED", "OPEN_AFTER_HOLD")
     if cfg.unresolved_hand_blocks_fp and any(
-        h.outcome in ("UNRESOLVED", "OPEN_AFTER_HOLD") for h in hands.values()
+        h.outcome in block_outcomes for h in hands.values()
     ):
         return _result(
             chunk_id,
