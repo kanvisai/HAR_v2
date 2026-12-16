@@ -23,6 +23,36 @@ class Obs:
     body_geom: bool = False
 
 
+def observation_window_bounds(
+    left: list[Obs],
+    *,
+    export_fps: float,
+) -> tuple[float, float, dict[str, float | str]]:
+    """Ventana temporal del chunk para decide() y la puerta min_chunk_duration_s.
+
+    Las observaciones van en orden de JPEG; ``clip_time_seconds`` no tiene por qué
+    crecer. No usar solo el primer y el último frame: si el reloj casi no avanza
+    (p. ej. solape con marcas repetidas), la duración mínima es (N-1)/export_fps.
+    """
+    if not left:
+        return 0.0, 0.0, {"clock_span_s": 0.0, "frame_span_s": 0.0, "duration_source": "empty"}
+    t0 = min(o.t for o in left)
+    t1 = max(o.t + o.slot for o in left)
+    clock = t1 - t0
+    n = len(left)
+    frame_span = max(0, n - 1) / max(export_fps, 1e-6) if n > 1 else 0.0
+    source = "clip_time"
+    if frame_span > clock + 1e-3:
+        t1 = t0 + frame_span
+        source = "frame_count"
+    meta: dict[str, float | str] = {
+        "clock_span_s": round(clock, 4),
+        "frame_span_s": round(frame_span, 4),
+        "duration_source": source,
+    }
+    return t0, t1, meta
+
+
 @dataclass
 class Segment:
     y: Label

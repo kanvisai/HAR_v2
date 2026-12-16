@@ -1,6 +1,12 @@
 """Synthetic timelines for the theft-candidate filter. No GPU."""
 from theft_filter.config import FilterConfig
-from theft_filter.core import ApproachEvent, HarView, Obs, decide
+from theft_filter.core import (
+    ApproachEvent,
+    HarView,
+    Obs,
+    decide,
+    observation_window_bounds,
+)
 
 
 def _cfg_legacy(**kwargs) -> FilterConfig:
@@ -390,6 +396,67 @@ def test_concealment_chain_without_body_is_not_theft():
     )
     assert result["verdict"] != "tentative_theft"
     assert result["hands"]["right"]["reason"] == "no_body_approach_same_hand"
+
+
+def test_alarm_window_min_max_when_clip_time_descends_in_folder_order():
+    fps = 3.0
+    slot = 1.0 / fps
+    times = [11.0, 10.0, 9.0, 8.0, 7.0]
+    left = [Obs(t, slot, "U", 0.0, False) for t in times]
+    t0, t1, _meta = observation_window_bounds(left, export_fps=fps)
+    assert t0 == 7.0
+    assert t1 - t0 >= 4.0 - 1e-6
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    result = decide(
+        left=left,
+        right=left,
+        t0=t0,
+        t1=t1,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+    )
+    assert result["reason"] != "insufficient_duration"
+
+
+def test_alarm_window_uses_frame_span_when_clip_time_wraps():
+    """Solape: clip_time del primer y último JPEG casi iguales pero muchos frames."""
+    fps = 3.0
+    slot = 1.0 / fps
+    # clip_time casi flat (reloj ~0,03 s) pero 7 JPEG @ 3 fps → span ≥ 2 s.
+    times = [11.30, 11.31, 11.32, 11.33, 11.33, 11.33, 11.33]
+    left = [Obs(t, slot, "U", 0.0, False) for t in times]
+    t0, t1, meta = observation_window_bounds(left, export_fps=fps)
+    assert meta["duration_source"] == "frame_count"
+    assert t1 - t0 >= (len(times) - 1) / fps - 1e-6
+    assert t1 - t0 > 1.98
+    cfg = FilterConfig(single_frame_hold_min_score=0.5)
+    spec: list[tuple[str, bool, float]] = [
+        ("H", False, 0.71),
+        ("U", False, 0.0),
+        ("U", False, 0.0),
+        ("U", True, 0.0),
+        ("E", False, 0.55),
+        ("E", False, 0.55),
+        ("E", False, 0.55),
+    ]
+    obs = [
+        Obs(times[i], slot, y, e, False, body_geom=bg)
+        for i, (y, bg, e) in enumerate(spec)
+    ]
+    result = decide(
+        left=obs,
+        right=obs,
+        t0=t0,
+        t1=t1,
+        har=_har_approach(),
+        cfg=cfg,
+        next_status="session_ended",
+        export_fps=fps,
+        chunk_id="chunk_wrap",
+    )
+    assert result["reason"] != "insufficient_duration", result
 
 
 def test_short_chunk_is_indeterminate():

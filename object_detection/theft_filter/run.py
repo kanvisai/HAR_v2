@@ -304,8 +304,9 @@ def run_chunk(
             exit_code=10,
             json_detail=detail,
         )
-    t0 = left[0].t
-    t1 = left[-1].t + left[-1].slot
+    from theft_filter.core import observation_window_bounds
+
+    t0, t1, window_meta = observation_window_bounds(left, export_fps=fps)
 
     t0_har = time.perf_counter()
     har_payload = load_har_payload(chunk_dir, har_json)
@@ -378,7 +379,10 @@ def run_chunk(
     result["alarm_window"] = {
         "start_s": round(t0, 3),
         "end_s": round(t1, 3),
+        "duration_s": round(t1 - t0, 3),
         "frames": len(left),
+        "min_duration_required_s": round(cfg.min_chunk_duration_s, 3),
+        **window_meta,
     }
     src_marker = read_materialized_source_marker(session_dir / logical_chunk)
     if src_marker:
